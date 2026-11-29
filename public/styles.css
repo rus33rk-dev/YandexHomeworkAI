@@ -27,3 +27,34 @@
 #workspace .section-heading{margin:17px 0 10px}#workspace .option-card{min-height:94px;padding:12px;gap:6px;min-width:0;box-shadow:0 0 14px #007bff32,inset 0 0 15px #3a76ff22}#workspace .option-card>span{display:block;width:28px;height:28px;line-height:1}#workspace .option-card svg{width:28px;height:28px}
 #workspace .bottom-nav{position:fixed;bottom:calc(7px + env(safe-area-inset-bottom));width:min(calc(100% - 28px),490px);padding:8px 6px;min-height:60px;border-radius:19px;display:flex;align-items:center;gap:4px;box-shadow:0 0 18px #007bff44,inset 0 0 16px #6238ff33}#workspace .nav-item{min-width:0;flex:1;display:flex;align-items:center;justify-content:center;gap:4px;padding:4px;font-size:11px;line-height:1.2}#workspace .nav-item>span{display:grid;place-items:center;width:25px;height:25px;line-height:1}#workspace .nav-item svg{width:24px;height:24px}#workspace .nav-item.active:after{bottom:-8px;left:25%}
 @media(max-width:365px){#workspace .wave{display:none}#workspace .camera-copy{width:69%;padding-left:12px}#workspace .camera-watermark{right:3%;width:30%}}
+
+/* Neon 2.2 Premium — visual refinements on the confirmed 2.1 layout. */
+:root:not(.light) body:before{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20430%20932%22%20preserveAspectRatio%3D%22xMidYMid%20slice%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22a%22%20x1%3D%220%22%20y1%3D%221%22%20x2%3D%221%22%20y2%3D%220%22%3E%3Cstop%20stop-color%3D%22%2300c9ff%22%20stop-opacity%3D%22.05%22%2F%3E%3Cstop%20offset%3D%22.48%22%20stop-color%3D%22%234d9dff%22%20stop-opacity%3D%22.62%22%2F%3E%3Cstop%20offset%3D%22.78%22%20stop-color%3D%22%23a445ff%22%20stop-opacity%3D%22.57%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23e953ff%22%20stop-opacity%3D%22.08%22%2F%3E%3C%2FlinearGradient%3E%3Cfilter%20id%3D%22b%22%3E%3CfeGaussianBlur%20stdDeviation%3D%229%22%2F%3E%3C%2Ffilter%3E%3C%2Fdefs%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22url%28%23a%29%22%3E%3Cpath%20d%3D%22M-100%20400%20C%2050%20150%20280%20340%20530%2040%20M-80%20880%20C%20130%20600%20305%20805%20525%20480%22%20stroke-width%3D%2224%22%20opacity%3D%22.55%22%20filter%3D%22url%28%23b%29%22%2F%3E%3Cpath%20d%3D%22M-100%20400%20C%2050%20150%20280%20340%20530%2040%20M-80%20880%20C%20130%20600%20305%20805%20525%20480%22%20stroke-width%3D%221.7%22%2F%3E%3Cpath%20d%3D%22M-100%20417%20C%2050%20167%20280%20350%20530%2048%20M-80%20890%20C%20130%20618%20305%20817%20525%20496%22%20stroke-width%3D%22.8%22%20opacity%3D%22.5%22%2F%3E%3Cpath%20d%3D%22M-100%20386%20C%2050%20136%20280%20325%20530%2028%20M-80%20866%20C%20130%20586%20305%20791%20525%20466%22%20stroke-width%3D%22.7%22%20opacity%3D%22.4%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E"),radial-gradient(ellipse at 92% 16%,#6528ba30,transparent 42%);background-size:cover;background-position:center;opacity:.76;}
+:root:not(.light) #workspace .camera-card{background:radial-gradient(ellipse at 86% 54%,#12659d44,transparent 46%) padding-box,linear-gradient(135deg,#102b47,#0b1028 47%,#21113e) padding-box,linear-gradient(125deg,#77ffff,#2974e8 40%,#ab5cff 73%,#f981ff) border-box;box-shadow:0 0 18px #00c8ff55,0 0 25px #a643ff30,inset 0 0 23px #398bff33;}
+#workspace .camera-card:after{animation:neon22-orbit 26s linear infinite;}
+@keyframes neon22-orbit{from{transform:translateY(-50%) rotate(0)}to{transform:translateY(-50%) rotate(360deg)}}
+#workspace .camera-watermark{width:32%;right:3.5%;background:conic-gradient(from 25deg,#161739,#68eaff 14%,#101930 29%,#5775d1 42%,#9f4df7 58%,#ffd1ff 69%,#20274c 81%,#40caff 92%,#161739);box-shadow:0 0 16px #51dfff88,0 0 30px #9c40ff66,inset 0 0 8px #fff8;}
+#workspace .camera-watermark i{width:88%;background:radial-gradient(ellipse at 28% 22%,#b5faff80 0%,#6be4ff22 7%,transparent 19%),radial-gradient(ellipse at 66% 69%,#eac0ff 0%,#8328e6 6%,#371b82 13%,#0b113b 24%,#071024 34%,#257db0 36%,#09142b 39%,#0b102a 45%,#425fa8 46%,#0b142d 49%,#101a37 54%,#7d92de 55%,#111832 58%,#04071b 68%);position:relative;box-shadow:inset 0 0 10px #020617,0 0 6px #030816;}
+#workspace .camera-watermark i:after{content:"";position:absolute;inset:8%;border-radius:50%;border:1px solid #78bcff44;box-shadow:inset 0 0 7px #6844ef55;}
+#workspace .camera-copy{width:66%;}
+#workspace .camera-copy>span:not(.camera-symbol){max-width:100%;padding-right:7px;}
+#workspace .brand-mark.small{animation:neon22-brand .55s ease-out both;}
+@keyframes neon22-brand{from{opacity:.65;transform:scale(.9)}to{opacity:1;transform:scale(1)}}
+#workspace .nav-item{border-radius:13px;transition:background .18s ease,color .18s ease;min-height:44px;}
+#workspace .nav-item.active{background:linear-gradient(145deg,#168eb31b,#8246ff19);}
+#workspace .camera-card,#workspace .voice-card,#workspace .option-card,#workspace .menu-row,#workspace .sheet-card,#workspace .note-card,#workspace .segment{transition:transform .16s ease,filter .16s ease;}
+#workspace .menu-row:active,#workspace .sheet-card:active,#workspace .note-card:active,#workspace .segment:active{transform:scale(.985);filter:brightness(1.13);}
+#workspace .screen{animation:neon22-enter .26s ease-out both;}
+@keyframes neon22-enter{from{opacity:.65}to{opacity:1}}
+:root:not(.light) #workspace .task-panel,:root:not(.light) #workspace .answer,:root:not(.light) #workspace .visual,:root:not(.light) #workspace .segmented,:root:not(.light) #workspace .sheet-card,:root:not(.light) #workspace .note-card,:root:not(.light) #workspace .menu-panel,:root:not(.light) #workspace .install-panel,:root:not(.light) #workspace .license-panel,:root:not(.light) .dialog{border:1px solid transparent;background:linear-gradient(135deg,#102039,#0c1026 60%,#1b1434) padding-box,linear-gradient(125deg,#3fa8ce88,#4655a6,#a85cdb88) border-box;box-shadow:0 0 16px #277fdd19,inset 0 0 15px #5477f013;}
+#workspace .profile-hero .avatar{background:radial-gradient(circle at 30% 20%,#2b8fc1,#33216c 70%) padding-box,linear-gradient(125deg,#77ffff,#a65fff,#ff84f8) border-box;border:1px solid transparent;box-shadow:0 0 24px #4baaff44,inset 0 0 16px #9e52ff55;}
+#workspace .sheet-card b,#workspace .note-card b{font-size:14px;}
+#workspace .sheet-card p,#workspace .note-card p,#workspace .menu-row small{font-size:12px;}
+#workspace .menu-row b,#workspace .segment{font-size:13px;}
+#workspace .menu-row{min-height:64px;}
+#workspace .segment{min-height:44px;}
+#workspace .license-panel>div{align-items:center;gap:8px;flex-wrap:wrap;}
+#workspace .status-dot{white-space:nowrap;}
+:root.light #workspace .nav-item.active{background:#e2edff;}
+@media(max-width:365px){#workspace .camera-copy{width:69%;}#workspace .camera-watermark{width:29%;right:3%;}}
+@media(prefers-reduced-motion:reduce){#workspace .camera-card:after,#workspace .brand-mark.small,#workspace .screen{animation:none!important;}#workspace .camera-card:after{transform:translateY(-50%);}}

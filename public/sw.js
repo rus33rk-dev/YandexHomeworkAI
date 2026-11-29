@@ -1,8 +1,8 @@
-const CACHE_NAME = "yhai-pwa-v5-neon21";
+const CACHE_NAME = "yhai-pwa-v5-neon22";
 const APP_SHELL = [
   "/",
   "/index.html",
-  "/styles.css?v=neon21",
+  "/styles.css?v=neon22",
   "/app.js",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
