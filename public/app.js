@@ -1,5 +1,5 @@
 (() => {
-  const API = location.origin;
+  const API = "https://yandex-homework-ai.onrender.com";
   const $ = id => document.getElementById(id);
   const state = {
     key: localStorage.getItem("yhai_license_key") || "",
