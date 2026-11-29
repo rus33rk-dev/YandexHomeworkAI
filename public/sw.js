@@ -1,13 +1,15 @@
-const CACHE_NAME = "yhai-pwa-v5-neon22";
+const CACHE_NAME = "yhai-pwa-v6-neon22-book1";
 const APP_SHELL = [
   "/",
   "/index.html",
-  "/styles.css?v=neon22",
+  "/styles.css?v=neon22-book1",
   "/app.js",
   "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/apple-touch-icon.png"
+  "/icons/book-192.png",
+  "/icons/book-512.png",
+  "/icons/book-180.png",
+  "/icons/book-32.png",
+  "/icons/book-maskable-512.png"
 ];
 
 self.addEventListener("install", event => {

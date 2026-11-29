@@ -58,3 +58,7 @@
 :root.light #workspace .nav-item.active{background:#e2edff;}
 @media(max-width:365px){#workspace .camera-copy{width:69%;}#workspace .camera-watermark{width:29%;right:3%;}}
 @media(prefers-reduced-motion:reduce){#workspace .camera-card:after,#workspace .brand-mark.small,#workspace .screen{animation:none!important;}#workspace .camera-card:after{transform:translateY(-50%);}}
+
+/* Book icon update: logo only. */
+.brand-mark,.avatar{overflow:hidden;}
+.brand-mark .yhai-book-icon,.avatar .yhai-book-icon{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit;max-width:100%;min-width:0;margin:0;}
