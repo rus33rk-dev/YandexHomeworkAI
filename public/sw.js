@@ -1,4 +1,4 @@
-const CACHE_NAME = "yhai-pwa-v4";
+const CACHE_NAME = "yhai-pwa-v3-neon";
 const APP_SHELL = [
   "/",
   "/index.html",
