@@ -18,7 +18,7 @@ const TELEGRAM_WEBHOOK_PATH = "/telegram/webhook";
 
 const PUBLIC_URL =
   process.env.RENDER_EXTERNAL_URL ||
-  "https://yandexhomeworkayandex-homework-ai.onrender.com";
+  "https://yandex-homework-ai.onrender.com";
 
 if (!process.env.OPENAI_API_KEY) {
   console.error("Не найден OPENAI_API_KEY");
@@ -636,7 +636,9 @@ function shopMenu() {
       [{ text: "🛍 Магазин", callback_data: "shop_catalog" }],
       [{ text: "👤 Мой профиль", callback_data: "shop_profile" }],
       [{ text: "📦 Мои покупки", callback_data: "shop_orders" }],
-      [{ text: "💬 Поддержка", callback_data: "shop_support" }]
+      [{ text: "💬 Поддержка", callback_data: "shop_support" }],
+      [{ text: "📄 Публичная оферта (проект)", url: "https://yandex-homework-ai.onrender.com/offer.html" }],
+      [{ text: "🔒 Политика конфиденциальности", url: "https://yandex-homework-ai.onrender.com/privacy.html" }]
     ]
   };
 }
@@ -685,6 +687,9 @@ async function showCatalog(chatId) {
       }
     ]);
   }
+
+  keyboard.push([{ text: "📄 Публичная оферта (проект)", url: "https://yandex-homework-ai.onrender.com/offer.html" }]);
+  keyboard.push([{ text: "🔒 Политика конфиденциальности", url: "https://yandex-homework-ai.onrender.com/privacy.html" }]);
 
   keyboard.push([
     {
@@ -1274,7 +1279,7 @@ async function handleTelegramUpdate(update) {
       return;
     }
 
-    if (/^\/help(?:@\w+)?$/i.test(command)) {
+    if (/^\/(?:help|paysupport)(?:@\w+)?$/i.test(command)) {
       await showSupport(chatId);
       return;
     }
