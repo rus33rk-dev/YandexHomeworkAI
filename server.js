@@ -127,6 +127,17 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS admin_ai_usage (
+      day DATE NOT NULL,
+      kind TEXT NOT NULL,
+      model TEXT NOT NULL,
+      requests BIGINT NOT NULL DEFAULT 0,
+      input_tokens BIGINT NOT NULL DEFAULT 0,
+      output_tokens BIGINT NOT NULL DEFAULT 0,
+      missing_usage BIGINT NOT NULL DEFAULT 0,
+      PRIMARY KEY(day,kind,model)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_orders_telegram_id
       ON orders(telegram_id);
 
@@ -157,6 +168,79 @@ async function initializeDatabase() {
 // ==========================================
 
 app.use(express.json({ limit: "2mb" }));
+
+// ==========================================
+// ADMIN — доступ только владельцу
+// ==========================================
+const adminRouter = express.Router();
+const adminPassword = process.env.ADMIN_PANEL_PASSWORD || "";
+const adminDigest = value => crypto.createHash("sha256").update(value).digest();
+let adminFailures = 0;
+let adminFailureWindow = 0;
+adminRouter.use((req, res, next) => {
+  res.set({"Cache-Control":"no-store, private", "Pragma":"no-cache", "X-Content-Type-Options":"nosniff", "X-Frame-Options":"DENY", "Referrer-Policy":"no-referrer", "X-Robots-Tag":"noindex, nofollow", "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+  if (adminPassword.length < 32) return res.status(503).send("Admin disabled: configure ADMIN_PANEL_PASSWORD (32+ characters).");
+  if (Date.now() - adminFailureWindow > 60000) { adminFailureWindow = Date.now(); adminFailures = 0; }
+  if (adminFailures >= 20) return res.status(429).send("Too many attempts. Try again later.");
+  const header = String(req.get("Authorization") || "");
+  let credentials = "";
+  if (header.startsWith("Basic ")) credentials = Buffer.from(header.slice(6), "base64").toString("utf8");
+  const valid = crypto.timingSafeEqual(adminDigest(credentials), adminDigest("admin:" + adminPassword));
+  if (!valid) {
+    adminFailures++;
+    res.set("WWW-Authenticate", 'Basic realm="Homework AI Admin", charset="UTF-8"');
+    return res.status(401).send("Authorization required");
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    if (req.get("Origin") !== new URL(PUBLIC_URL).origin || req.get("X-Admin-Action") !== "1") return res.sendStatus(403);
+  }
+  next();
+});
+adminRouter.get("/", (req, res) => res.sendFile(path.join(__dirname, "admin.html")));
+adminRouter.post("/api/overview", async (req, res) => {
+  try {
+    const [stats, daily, usage, users, orders, licenses] = await Promise.all([
+      pool.query(`SELECT
+        (SELECT COUNT(*) FROM customers) AS customers,
+        (SELECT COUNT(*) FROM customers WHERE created_at >= NOW() - interval '30 days') AS new_customers,
+        (SELECT COUNT(*) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid') AS paid_orders,
+        (SELECT COUNT(*) FROM licenses l JOIN orders o ON o.id=l.order_id WHERE o.payment_provider='telegram_stars' AND o.payment_status='paid' AND l.status='active' AND l.expires_at>NOW() AND l.starts_at<=NOW()) AS active_licenses,
+        (SELECT COALESCE(SUM(amount),0) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR') AS stars_total,
+        (SELECT COALESCE(SUM(amount),0) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR' AND paid_at>=NOW()-interval '30 days') AS stars_30d`),
+      pool.query(`SELECT to_char(d.day,'YYYY-MM-DD') AS day, COALESCE(SUM(o.amount),0) AS stars, COUNT(o.id) AS orders FROM generate_series((NOW() AT TIME ZONE 'UTC')::date-13,(NOW() AT TIME ZONE 'UTC')::date,interval '1 day') AS d(day) LEFT JOIN orders o ON (o.paid_at AT TIME ZONE 'UTC')::date=d.day::date AND o.payment_provider='telegram_stars' AND o.payment_status='paid' AND o.currency='XTR' GROUP BY d.day ORDER BY d.day`),
+      pool.query(`SELECT kind,model, SUM(requests)::text AS requests, SUM(input_tokens)::text AS input_tokens, SUM(output_tokens)::text AS output_tokens, SUM(missing_usage)::text AS missing_usage FROM admin_ai_usage WHERE day >= (NOW() AT TIME ZONE 'UTC')::date-29 GROUP BY kind,model ORDER BY kind,model`),
+      pool.query(`SELECT c.telegram_id::text,c.username,c.first_name,c.created_at, (SELECT COUNT(*) FROM orders o WHERE o.telegram_id=c.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid') AS paid_orders FROM customers c ORDER BY c.created_at DESC LIMIT 100`),
+      pool.query(`SELECT id::text,telegram_id::text,product_code,amount,currency,payment_provider,payment_status,created_at,paid_at FROM orders ORDER BY id DESC LIMIT 100`),
+      pool.query(`SELECT l.id::text,l.telegram_id::text,l.plan_code,l.starts_at,l.expires_at,l.status,RIGHT(l.license_key,4) AS key_suffix,cardinality(ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(l.device_ids,ARRAY[]::text[]) || ARRAY[l.device_id]) AS x WHERE x IS NOT NULL AND x<>'')) AS devices,o.payment_provider,o.payment_status FROM licenses l LEFT JOIN orders o ON o.id=l.order_id ORDER BY l.id DESC LIMIT 100`)
+    ]);
+    res.json({stats:stats.rows[0],daily:daily.rows,usage:usage.rows,users:users.rows,orders:orders.rows,licenses:licenses.rows,generatedAt:new Date().toISOString()});
+  } catch (error) { console.error("Admin overview:",error.message); res.status(500).json({error:"Не удалось загрузить статистику."}); }
+});
+adminRouter.post("/api/licenses/:id", async (req,res) => {
+  const id = req.params.id;
+  const action = req.body?.action;
+  if (!/^\d{1,18}$/.test(id) || !["disable","enable","reset"].includes(action)) return res.status(400).json({error:"Некорректное действие."});
+  const updates = {disable:"status='disabled'",enable:"status='active'",reset:"device_ids=ARRAY[]::text[],device_id=NULL"};
+  const restrictions = {disable:" AND l.status='active'",enable:" AND l.status='disabled' AND l.expires_at>NOW() AND l.starts_at<=NOW()",reset:" AND l.status IN ('active','disabled') AND l.expires_at>NOW()"};
+  try {
+    const result = await pool.query(`UPDATE licenses l SET ${updates[action]} FROM orders o WHERE l.id=$1 AND o.id=l.order_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid' ${restrictions[action]} RETURNING l.id`,[id]);
+    if (!result.rowCount) return res.status(409).json({error:"Действие недоступно для этой лицензии."});
+    console.log(`Admin license action ${action}, id=${id}`);
+    res.json({ok:true});
+  } catch(error) {console.error("Admin action:",error.message);res.status(500).json({error:"Не удалось изменить лицензию."});}
+});
+app.use("/admin", adminRouter);
+
+async function recordAdminUsage(kind, response) {
+  try {
+    const usage = response?.usage;
+    const input = Number(usage?.input_tokens);
+    const output = Number(usage?.output_tokens);
+    const known = Number.isSafeInteger(input) && input>=0 && Number.isSafeInteger(output) && output>=0;
+    await pool.query(`INSERT INTO admin_ai_usage (day,kind,model,requests,input_tokens,output_tokens,missing_usage) VALUES ((NOW() AT TIME ZONE 'UTC')::date,$1,$2,1,$3,$4,$5) ON CONFLICT(day,kind,model) DO UPDATE SET requests=admin_ai_usage.requests+1,input_tokens=admin_ai_usage.input_tokens+EXCLUDED.input_tokens,output_tokens=admin_ai_usage.output_tokens+EXCLUDED.output_tokens,missing_usage=admin_ai_usage.missing_usage+EXCLUDED.missing_usage`,[kind,String(response?.model || MODEL).slice(0,200),known?input:0,known?output:0,known?0:1]);
+  } catch (error) {console.error("Admin usage:",error.message);}
+}
+
 
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
@@ -1525,6 +1609,7 @@ ${subject}
       input: task
     });
 
+    await recordAdminUsage("solve", response);
     const output = response.output_text || "";
 
     let parsed;
@@ -1641,6 +1726,7 @@ ${styleInstructions}
       ]
     });
 
+    await recordAdminUsage("chat", response);
     return res.json({
       answer: String(
         response.output_text || "Не удалось сформировать ответ."
