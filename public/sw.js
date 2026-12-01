@@ -1,4 +1,4 @@
-const CACHE_NAME = "yhai-pwa-v8-neon22-legal2";
+const CACHE_NAME = "yhai-pwa-v9-admin";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -36,6 +36,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
   if (url.pathname.startsWith("/license/") ||
       ["/solve", "/chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
 
