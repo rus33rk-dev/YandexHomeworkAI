@@ -158,6 +158,18 @@ async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS token_events_account_time ON token_events(telegram_id,started_at);
     CREATE INDEX IF NOT EXISTS token_events_time ON token_events(started_at);
 
+    CREATE TABLE IF NOT EXISTS trial_access (
+      telegram_id BIGINT PRIMARY KEY REFERENCES customers(telegram_id),
+      access_key TEXT UNIQUE NOT NULL,
+      device_id TEXT,
+      used INTEGER NOT NULL DEFAULT 0 CHECK(used BETWEEN 0 AND 3),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      blocked BOOLEAN NOT NULL DEFAULT false
+    );
+    CREATE TABLE IF NOT EXISTS trial_daily_budget (
+      day DATE PRIMARY KEY,
+      reserved_tokens BIGINT NOT NULL DEFAULT 0 CHECK(reserved_tokens>=0)
+    );
     CREATE INDEX IF NOT EXISTS idx_orders_telegram_id
       ON orders(telegram_id);
 
@@ -229,7 +241,7 @@ adminRouter.post("/api/overview", async (req, res) => {
         (SELECT COALESCE(SUM(amount),0) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR' AND paid_at>=NOW()-interval '30 days') AS stars_30d`),
       pool.query(`SELECT to_char(d.day,'YYYY-MM-DD') AS day, COALESCE(SUM(o.amount),0) AS stars, COUNT(o.id) AS orders FROM generate_series((NOW() AT TIME ZONE 'UTC')::date-13,(NOW() AT TIME ZONE 'UTC')::date,interval '1 day') AS d(day) LEFT JOIN orders o ON (o.paid_at AT TIME ZONE 'UTC')::date=d.day::date AND o.payment_provider='telegram_stars' AND o.payment_status='paid' AND o.currency='XTR' GROUP BY d.day ORDER BY d.day`),
       pool.query(`SELECT kind,model, SUM(requests)::text AS requests, SUM(input_tokens)::text AS input_tokens, SUM(output_tokens)::text AS output_tokens, SUM(missing_usage)::text AS missing_usage FROM admin_ai_usage WHERE day >= (NOW() AT TIME ZONE 'UTC')::date-29 GROUP BY kind,model ORDER BY kind,model`),
-      pool.query(`SELECT c.telegram_id::text,c.username,c.first_name,c.created_at, (SELECT COUNT(*) FROM orders o WHERE o.telegram_id=c.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid') AS paid_orders FROM customers c ORDER BY c.created_at DESC LIMIT 100`),
+      pool.query(`SELECT c.telegram_id::text,c.username,c.first_name,c.created_at, (SELECT COUNT(*) FROM orders o WHERE o.telegram_id=c.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid') AS paid_orders, (SELECT used FROM trial_access t WHERE t.telegram_id=c.telegram_id) AS trial_used FROM customers c ORDER BY c.created_at DESC LIMIT 100`),
       pool.query(`SELECT id::text,telegram_id::text,product_code,amount,currency,payment_provider,payment_status,created_at,paid_at FROM orders ORDER BY id DESC LIMIT 100`),
       pool.query(`SELECT l.id::text,l.telegram_id::text,l.plan_code,l.starts_at,l.expires_at,l.status,RIGHT(l.license_key,4) AS key_suffix,cardinality(ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(l.device_ids,ARRAY[]::text[]) || ARRAY[l.device_id]) AS x WHERE x IS NOT NULL AND x<>'')) AS devices,o.payment_provider,o.payment_status FROM licenses l LEFT JOIN orders o ON o.id=l.order_id ORDER BY l.id DESC LIMIT 100`)
     ]);
@@ -448,6 +460,44 @@ async function findValidLicense(licenseKey, deviceId) {
   };
 }
 
+// Separate trial credentials; never create paid orders or paid licenses for trials.
+const TRIAL_MAX = 3;
+const TRIAL_INPUT_MAX = 4000;
+const TRIAL_OUTPUT_MAX = 2000;
+const TRIAL_DAILY_BUDGET = 150000;
+const trialKeyPattern = /^TRIAL-[A-F0-9]{48}$/;
+function trialPublic(row) {
+  return {planCode:'trial',trial:true,trialRemaining:Math.max(0,TRIAL_MAX-Number(row.used)),trialLimit:TRIAL_MAX};
+}
+async function issueTrial(chatId,user) {
+  // Never send keys into group conversations.
+  if(String(chatId)!==String(user.id)) return;
+  const uid=String(user.id);
+  const row=await tokenTransaction(uid,async db=>{
+    const paid=await db.query(`SELECT 1 FROM orders WHERE telegram_id=$1 AND payment_provider='telegram_stars' AND payment_status='paid' LIMIT 1`,[uid]);
+    if(paid.rowCount) return null;
+    await db.query(`INSERT INTO trial_access(telegram_id,access_key) VALUES($1,$2) ON CONFLICT(telegram_id) DO NOTHING`,[uid,'TRIAL-'+crypto.randomBytes(24).toString('hex').toUpperCase()]);
+    return (await db.query('SELECT access_key,used,blocked FROM trial_access WHERE telegram_id=$1',[uid])).rows[0];
+  });
+  let text;
+  if(!row) text='Пробный доступ предназначен для новых покупателей. Если подписка закончилась, её можно приобрести в магазине.';
+  else if(row.blocked || Number(row.used)>=TRIAL_MAX) text='Пробный доступ исчерпан или отключён. Выбери подписку в магазине.';
+  else text=`🎁 ПРОБНЫЙ ДОСТУП\n\nОсталось решений: ${TRIAL_MAX-Number(row.used)} из ${TRIAL_MAX}. Один Telegram-аккаунт, одно устройство. Голосовой помощник доступен в Premium.\n\nКлюч (не передавай другим):\n${row.access_key}\n\nВведи его на экране активации приложения. Повторное получение ключа не сбрасывает лимит. Попытка списывается при отправке задачи в ИИ; при сбое после отправки она тоже может быть списана.`;
+  await telegramRequest('sendMessage',{chat_id:chatId,text,reply_markup:{inline_keyboard:[[{text:'Открыть Homework AI',url:PUBLIC_URL.replace(/\/+$/,'')+'/'}],[{text:'🛍 Магазин',callback_data:'shop_catalog'}],[{text:'↩️ Главное меню',callback_data:'shop_menu'}]]}});
+}
+async function activateTrial(key,device,res) {
+  res.set('Cache-Control','no-store');
+  const row=(await pool.query('SELECT telegram_id FROM trial_access WHERE access_key=$1',[key])).rows[0];
+  if(!row) return res.status(404).json({success:false,error:'Пробный ключ не найден.',code:'LICENSE_NOT_FOUND'});
+  const result=await tokenTransaction(String(row.telegram_id),async db=>{
+    const t=(await db.query('SELECT * FROM trial_access WHERE telegram_id=$1 AND access_key=$2',[row.telegram_id,key])).rows[0];
+    if(!t||t.blocked) return {status:403,body:{success:false,error:'Пробный доступ отключён.',code:'TRIAL_DISABLED'}};
+    if(t.device_id&&t.device_id!==device) return {status:409,body:{success:false,error:'Пробный ключ уже привязан к одному устройству.',code:'DEVICE_MISMATCH'}};
+    if(!t.device_id) await db.query('UPDATE trial_access SET device_id=$2 WHERE telegram_id=$1',[row.telegram_id,device]);
+    return {status:200,body:{success:true,license:trialPublic(t)}};
+  });
+  return res.status(result.status).json(result.body);
+}
 async function requireLicense(req, res, next) {
   try {
     const licenseKey = getBearerToken(req);
@@ -460,6 +510,17 @@ async function requireLicense(req, res, next) {
       });
     }
 
+    if(trialKeyPattern.test(licenseKey)) {
+      res.set('Cache-Control','no-store');
+      const t=(await pool.query('SELECT telegram_id,used,device_id,blocked FROM trial_access WHERE access_key=$1',[licenseKey])).rows[0];
+      if(!t||t.blocked) return res.status(403).json({error:'Пробный доступ недоступен.',code:'TRIAL_DISABLED'});
+      if(!t.device_id||t.device_id!==deviceId) return res.status(409).json({error:'Активируй пробный ключ на привязанном устройстве.',code:'DEVICE_MISMATCH'});
+      if(!['/solve','/license/verify','/license/usage'].includes(req.path)) return res.status(403).json({error:'Эта функция доступна в Premium.',code:'TRIAL_PREMIUM_ONLY'});
+      if(req.path==='/solve'&&Number(t.used)>=TRIAL_MAX) return res.status(429).json({error:'Все 3 пробных решения использованы. Выбери подписку в Telegram.',code:'TRIAL_EXHAUSTED'});
+      req.trial=true;req.trialKey=licenseKey;req.trialDevice=deviceId;
+      req.quotaUserId=String(t.telegram_id);req.license=trialPublic(t);
+      return next();
+    }
     const result = await findValidLicense(licenseKey, deviceId);
 
     if (!result.valid) {
@@ -522,6 +583,10 @@ app.post("/license/activate", async (req, res) => {
     });
   }
 
+  if(trialKeyPattern.test(licenseKey)) {
+    try {return await activateTrial(licenseKey,deviceId,res);}
+    catch(e){console.error('Trial activation:',e.message);if(!res.headersSent)return res.status(503).json({success:false,error:'Не удалось активировать пробный доступ.'});return;}
+  }
   const db = await pool.connect();
 
   try {
@@ -775,6 +840,7 @@ async function saveTelegramCustomer(user) {
 function shopMenu() {
   return {
     inline_keyboard: [
+      [{ text: "🎁 3 бесплатных решения", callback_data: "shop_trial" }],
       [{ text: "🛍 Магазин", callback_data: "shop_catalog" }],
       [{ text: "👤 Мой профиль", callback_data: "shop_profile" }],
       [{ text: "📦 Мои покупки", callback_data: "shop_orders" }],
@@ -1402,6 +1468,9 @@ async function handleTelegramUpdate(update) {
 
     const command = (message.text || "").trim();
 
+    if (/^\/start(?:@\w+)?\s+trial$/i.test(command)) {
+      await issueTrial(chatId,user);return;
+    }
     if (/^\/start(?:@\w+)?(?:\s|$)/i.test(command)) {
       await telegramRequest("sendMessage", {
         chat_id: chatId,
@@ -1416,6 +1485,9 @@ async function handleTelegramUpdate(update) {
       return;
     }
 
+    if (/^\/trial(?:@\w+)?$/i.test(command)) {
+      await issueTrial(chatId,user);return;
+    }
     if (/^\/menu(?:@\w+)?$/i.test(command)) {
       await sendShopMenu(chatId);
       return;
@@ -1465,6 +1537,9 @@ async function handleTelegramUpdate(update) {
       return;
     }
 
+    if (query.data === "shop_trial") {
+      await issueTrial(chatId,user);return;
+    }
     if (query.data === "shop_catalog") {
       await showCatalog(chatId);
       return;
@@ -1623,12 +1698,21 @@ function calculateReservation(u,input) {
   if(maxOutput<TOKEN_OUTPUT_MIN) throw new TokenLimitError('Недостаточно токенов для этого запроса. Сократи текст или дождись обновления лимита.','AI_TOKEN_LIMIT');
   return {maxOutput,reserved:inputBudget+maxOutput};
 }
-async function reserveGeneration(userId,id,input) {
+async function reserveGeneration(userId,id,input,trial=null) {
   return tokenTransaction(userId,async db=>{
     const r=await db.query(`SELECT started_at FROM token_events WHERE id=$1 AND telegram_id=$2 AND state='counting'`,[id,userId]);
     if(!r.rowCount) throw new TokenLimitError('Запрос устарел. Повтори попытку.','AI_BUSY');
     const u=await tokenUsage(db,userId,r.rows[0].started_at);
-    const {maxOutput,reserved}=calculateReservation(u,input);
+    let {maxOutput,reserved}=calculateReservation(u,input);
+    if(trial) {
+      if(input>TRIAL_INPUT_MAX) throw new TokenLimitError('Для пробного доступа сократи условие задачи.','TRIAL_INPUT_LIMIT',400);
+      maxOutput=Math.min(maxOutput,TRIAL_OUTPUT_MAX);reserved=input+64+maxOutput;
+      // All three attempts share one account; recheck device/key under account lock.
+      const t=await db.query(`UPDATE trial_access SET used=used+1 WHERE telegram_id=$1 AND access_key=$2 AND device_id=$3 AND NOT blocked AND used<3 RETURNING used`,[userId,trial.key,trial.device]);
+      if(!t.rowCount) throw new TokenLimitError('Пробный доступ исчерпан или отключён.','TRIAL_EXHAUSTED');
+      const budget=await db.query(`INSERT INTO trial_daily_budget(day,reserved_tokens) VALUES((now() AT TIME ZONE 'UTC')::date,$1) ON CONFLICT(day) DO UPDATE SET reserved_tokens=trial_daily_budget.reserved_tokens+EXCLUDED.reserved_tokens WHERE trial_daily_budget.reserved_tokens+EXCLUDED.reserved_tokens<=$2 RETURNING reserved_tokens`,[reserved,TRIAL_DAILY_BUDGET]);
+      if(!budget.rowCount) throw new TokenLimitError('Общий лимит пробных решений на сегодня исчерпан. Попробуй завтра.','TRIAL_DAILY_BUDGET');
+    }
     await db.query(`UPDATE token_events SET state='running',charged=$2 WHERE id=$1`,[id,reserved]);
     return maxOutput;
   });
@@ -1668,7 +1752,7 @@ async function controlledResponse(req,kind,payload) {
     let input;
     try { input=await countInputTokens(payload); }
     catch(e) { console.error('Token count:',e.message); throw new TokenLimitError('Подсчёт токенов временно недоступен. Повтори позже.','AI_COUNT_UNAVAILABLE',503); }
-    const maxOutput=await reserveGeneration(userId,id,input);
+    const maxOutput=await reserveGeneration(userId,id,input,req.trial?{key:req.trialKey,device:req.trialDevice}:null);
     response=await client.responses.create({...payload,max_output_tokens:maxOutput},{maxRetries:0,timeout:90000});
   } finally {
     // A failed/ambiguous generation keeps its reservation, avoiding free retries.
@@ -1679,7 +1763,7 @@ async function controlledResponse(req,kind,payload) {
 }
 app.get('/license/usage',requireLicense,async(req,res)=>{
   res.set('Cache-Control','no-store');
-  try { res.json(await tokenUsage(pool,req.quotaUserId)); }
+  try { const u=await tokenUsage(pool,req.quotaUserId); res.json(req.trial?{...u,...req.license}:u); }
   catch(e) {console.error('Token usage:',e.message);res.status(503).json({error:'Не удалось получить лимиты ИИ.'});}
 });
 
@@ -1809,9 +1893,15 @@ ${subject}
       };
     }
 
+    let trialInfo={};
+    if(req.trial) {
+      const row=(await pool.query('SELECT used FROM trial_access WHERE telegram_id=$1',[req.quotaUserId])).rows[0];
+      trialInfo={trialRemaining:Math.max(0,TRIAL_MAX-Number(row?.used??TRIAL_MAX))};
+    }
     return res.json({
       answer: String(parsed.answer || "Ответ отсутствует."),
-      visual: parsed.visual || null
+      visual: parsed.visual || null,
+      ...trialInfo
     });
 
   } catch (error) {
