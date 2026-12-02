@@ -158,6 +158,28 @@ async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS token_events_account_time ON token_events(telegram_id,started_at);
     CREATE INDEX IF NOT EXISTS token_events_time ON token_events(started_at);
 
+    -- Cost ledger is additive; historical token records are not assigned invented prices.
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_model TEXT;
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_at TIMESTAMPTZ;
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_micro BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_input_rate INTEGER;
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_output_rate INTEGER;
+    ALTER TABLE token_events ADD COLUMN IF NOT EXISTS cost_trial BOOLEAN NOT NULL DEFAULT false;
+    CREATE INDEX IF NOT EXISTS token_cost_time ON token_events(cost_at) WHERE cost_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS token_cost_user_time ON token_events(telegram_id,cost_at) WHERE cost_at IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS cost_policy (
+      id INTEGER PRIMARY KEY CHECK(id=1), paused BOOLEAN NOT NULL DEFAULT false,
+      account_rub INTEGER NOT NULL CHECK(account_rub BETWEEN 1 AND 10000),
+      deep_rub INTEGER NOT NULL CHECK(deep_rub BETWEEN 0 AND account_rub),
+      global_day_rub INTEGER NOT NULL CHECK(global_day_rub BETWEEN 1 AND 1000000),
+      trial_day_rub INTEGER NOT NULL CHECK(trial_day_rub BETWEEN 0 AND global_day_rub),
+      usd_rub INTEGER NOT NULL CHECK(usd_rub BETWEEN 1 AND 1000),
+      max_active INTEGER NOT NULL CHECK(max_active BETWEEN 1 AND 64),
+      max_queue INTEGER NOT NULL CHECK(max_queue BETWEEN 0 AND 128),
+      rss_mb INTEGER NOT NULL CHECK(rss_mb BETWEEN 128 AND 8192)
+    );
+    INSERT INTO cost_policy VALUES(1,false,30,12,300,5,90,8,16,400) ON CONFLICT(id) DO NOTHING;
+
     CREATE TABLE IF NOT EXISTS trial_access (
       telegram_id BIGINT PRIMARY KEY REFERENCES customers(telegram_id),
       access_key TEXT UNIQUE NOT NULL,
@@ -199,6 +221,16 @@ async function initializeDatabase() {
 // MIDDLEWARE
 // ==========================================
 
+// Bound HTTP work before JSON decoding and license DB lookup; never gate payment webhooks.
+let aiIngress=0;
+const aiJson=express.json({limit:'256kb'});
+app.use((req,res,next)=>{
+  if(req.method!=='POST'||!['/solve','/chat','/ai-chat','/study/generate'].includes(req.path.toLowerCase().replace(/\/+$/,'')))return next();
+  res.set('Access-Control-Allow-Origin','*');
+  if(aiIngress>=64){res.set('Retry-After','15');return res.status(503).json({error:'Сервер занят. Повтори позже.',code:'AI_SERVER_BUSY'});}
+  aiIngress++;let done=false;const release=()=>{if(!done){done=true;aiIngress--;}};res.once('finish',release);res.once('close',release);
+  return aiJson(req,res,error=>{if(error){res.status(error.status===413?413:400).json({error:'Некорректный или слишком большой запрос.',code:'AI_BAD_REQUEST'});}else next();});
+});
 app.use(express.json({ limit: "2mb" }));
 
 // ==========================================
@@ -295,6 +327,36 @@ adminRouter.post('/api/token-limits/update',async(req,res)=>{
   }catch(e){console.error('Token policy update:',e.message);res.status(500).json({error:'Не удалось изменить лимит.'});}
 });
 
+function validateCostPolicy(body){
+  const limits={account_rub:[1,10000],deep_rub:[0,10000],global_day_rub:[1,1000000],trial_day_rub:[0,1000000],usd_rub:[1,1000],max_active:[1,64],max_queue:[0,128],rss_mb:[128,8192]};
+  if(typeof body?.paused!=='boolean')return null;
+  const p={paused:body.paused};for(const [k,[min,max]] of Object.entries(limits)){const v=body[k];if(!Number.isSafeInteger(v)||v<min||v>max)return null;p[k]=v;}
+  if(p.deep_rub>p.account_rub||p.trial_day_rub>p.global_day_rub)return null;
+  return p;
+}
+adminRouter.post('/api/cost-control',async(req,res)=>{
+  try{
+    const [policy,totals,daily,models,accounts,funnel,plans]=await Promise.all([
+      pool.query('SELECT * FROM cost_policy WHERE id=1'),
+      pool.query(`SELECT COALESCE(SUM(cost_micro) FILTER(WHERE cost_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0) AS day,
+        COALESCE(SUM(cost_micro) FILTER(WHERE cost_trial AND cost_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0) AS trial_day,
+        COALESCE(SUM(cost_micro),0) AS month,COALESCE(SUM(cost_micro) FILTER(WHERE state='complete'),0) AS reported,COALESCE(SUM(cost_micro) FILTER(WHERE state<>'complete'),0) AS reserved FROM token_events WHERE cost_at>=now()-interval '30 days'`),
+      pool.query(`SELECT to_char(cost_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,SUM(cost_micro) AS cost FROM token_events WHERE cost_at>=(date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')-interval '13 days' GROUP BY 1 ORDER BY 1`),
+      pool.query(`SELECT cost_model,COUNT(*) AS requests,SUM(cost_micro) AS cost,SUM(cost_micro) FILTER(WHERE state='complete') AS reported FROM token_events WHERE cost_at>=now()-interval '30 days' GROUP BY 1 ORDER BY cost DESC`),
+      pool.query(`SELECT e.telegram_id::text,c.first_name,SUM(e.cost_micro) AS cost,SUM(e.cost_micro) FILTER(WHERE e.cost_model='gpt-6.2-astra') AS deep FROM token_events e JOIN customers c ON c.telegram_id=e.telegram_id WHERE e.cost_at>=now()-interval '30 days' GROUP BY e.telegram_id,c.first_name ORDER BY cost DESC LIMIT 100`),
+      pool.query(`SELECT COUNT(*) AS issued,COUNT(*) FILTER(WHERE device_id IS NOT NULL) AS activated,COUNT(*) FILTER(WHERE used>0) AS tried,COUNT(*) FILTER(WHERE used=3) AS exhausted,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM orders o WHERE o.telegram_id=t.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid' AND o.paid_at>=t.created_at)) AS purchased FROM trial_access t`),
+      pool.query(`SELECT product_code,COUNT(*) AS orders,SUM(amount) AS stars FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR' GROUP BY product_code ORDER BY stars DESC`)
+    ]);
+    res.json({policy:policy.rows[0],totals:totals.rows[0],daily:daily.rows,models:models.rows,accounts:accounts.rows,funnel:funnel.rows[0],plans:plans.rows,load:loadSnapshot(),loadHistory});
+  }catch(e){console.error('Cost overview:',e.message);res.status(503).json({error:'Не удалось получить статистику расходов.'});}
+});
+adminRouter.post('/api/cost-control/update',async(req,res)=>{
+  const p=validateCostPolicy(req.body);if(!p)return res.status(400).json({error:'Некорректные лимиты.'});
+  try{
+    await pool.query(`UPDATE cost_policy SET paused=$1,account_rub=$2,deep_rub=$3,global_day_rub=$4,trial_day_rub=$5,usd_rub=$6,max_active=$7,max_queue=$8,rss_mb=$9 WHERE id=1`,[p.paused,p.account_rub,p.deep_rub,p.global_day_rub,p.trial_day_rub,p.usd_rub,p.max_active,p.max_queue,p.rss_mb]);
+    await loadCostPolicy();res.json({ok:true});
+  }catch(e){console.error('Cost policy:',e.message);res.status(503).json({error:'Не удалось применить настройки.'});}
+});
 app.use("/admin", adminRouter);
 app.get("/admin.html", (req,res)=>{res.set("Cache-Control","no-store");res.redirect(302,"/admin");});
 
@@ -1635,6 +1697,98 @@ async function configureTelegramWebhook() {
 // РЕШЕНИЕ ЗАДАНИЙ
 // ==========================================
 
+// COST CONTROL — prices USD per million tokens, standard text tier, 2026-12-03.
+const COST_MODELS=Object.freeze({
+  'gpt-6-luna':{input:0.1,output:0.5},
+  'gpt-6.2-sol':{input:2,output:10},
+  'gpt-6.2-astra':{input:8,output:40}
+});
+const COST_DEFAULT={paused:false,account_rub:30,deep_rub:12,global_day_rub:300,trial_day_rub:5,usd_rub:90,max_active:8,max_queue:16,rss_mb:400};
+const MICRO_RUB=1000000;
+function routeModel(kind,body,trial){
+  if(trial)return 'gpt-6-luna';
+  if(kind==='ai_chat')return body?.mode==='deep'?'gpt-6.2-astra':body?.mode==='instant'?'gpt-6-luna':'gpt-6.2-sol';
+  if(kind==='studio')return body?.type==='notes'?'gpt-6-luna':'gpt-6.2-sol';
+  if(kind==='exam')return 'gpt-6.2-sol';
+  if(kind==='solve'){
+    const task=String(body?.task||'');
+    return task.length>1200||/докаж|олимпиад|параметр|интеграл|производн|рекурси|дифференциальн/i.test(task)?'gpt-6.2-sol':'gpt-6-luna';
+  }
+  return 'gpt-6-luna';
+}
+function priceRates(model,usdRub){
+  const p=COST_MODELS[model];if(!Object.hasOwn(COST_MODELS,model))throw Error('Unpriced model');
+  // Conservative upper estimate: all input at 30-minute cache-write rate (125%). No cache discount.
+  return {input:Math.ceil(p.input*usdRub*1.25),output:Math.ceil(p.output*usdRub)};
+}
+function moneyReservation(input,maxOutput,rates,remaining){
+  const inputBudget=input+64;
+  const output=Math.min(maxOutput,Math.floor((remaining-inputBudget*rates.input)/rates.output));
+  if(output<Math.min(maxOutput,512))throw new TokenLimitError('Денежный лимит ИИ исчерпан. Выбери более экономичный режим или дождись обновления бюджета.','AI_COST_LIMIT');
+  return {output,cost:inputBudget*rates.input+output*rates.output};
+}
+let costPolicy={...COST_DEFAULT,paused:true};
+let activeGenerations=0, activeTrials=0, generationQueue=[], rejectedGenerations=0, completedGenerations=0, lastAlert=0;
+let cpuSample=null;const loadHistory=[];const activeAccounts=new Set();
+function notifyOverload(reason){
+  const now=Date.now();if(now-lastAlert<900000)return;lastAlert=now;
+  console.warn('Generation protection:',reason);
+  if(ADMIN_TELEGRAM_ID&&TELEGRAM_TOKEN)void telegramRequest('sendMessage',{chat_id:ADMIN_TELEGRAM_ID,text:'⚠️ Homework AI: '+reason+' · активных '+activeGenerations+' · очередь '+generationQueue.length}).catch(()=>{});
+}
+function loadSnapshot(){
+  const mem=process.memoryUsage(),now=Date.now(),cpu=process.cpuUsage();let cpuPercent=null;
+  if(cpuSample&&now>cpuSample.time)cpuPercent=Math.max(0,Math.round(((cpu.user+cpu.system)-(cpuSample.cpu.user+cpuSample.cpu.system))/((now-cpuSample.time)*10)*10)/10);
+  cpuSample={time:now,cpu};
+  return {active:activeGenerations,activeTrials,queued:generationQueue.length,rejected:rejectedGenerations,completed:completedGenerations,rssMb:Math.round(mem.rss/1048576),heapMb:Math.round(mem.heapUsed/1048576),cpuPercent,uptimeSeconds:Math.round(process.uptime())};
+}
+function generationBlocked(){return costPolicy.paused||process.memoryUsage().rss>costPolicy.rss_mb*1048576;}
+function releaseGeneration(trial,account){activeAccounts.delete(account);activeGenerations=Math.max(0,activeGenerations-1);if(trial)activeTrials=Math.max(0,activeTrials-1);completedGenerations++;drainGenerationQueue();}
+function grantGeneration(trial,account){activeAccounts.add(account);activeGenerations++;if(trial)activeTrials++;let released=false;return ()=>{if(!released){released=true;releaseGeneration(trial,account);}};}
+function trialSlotAvailable(){return activeTrials<Math.max(1,Math.floor(costPolicy.max_active/4));}
+function rejectGeneration(entry,code,message){clearTimeout(entry.timer);rejectedGenerations++;entry.reject(new TokenLimitError(message,code,503));}
+function drainGenerationQueue(){
+  if(generationBlocked()){
+    for(const entry of generationQueue.splice(0))rejectGeneration(entry,'AI_SERVER_BUSY','Генерация временно недоступна. Повтори позже.');return;
+  }
+  while(activeGenerations<costPolicy.max_active&&generationQueue.length){
+    // FIFO within each priority. Trial entries are given a bounded waiting time.
+    const paid=generationQueue.findIndex(e=>!e.trial);if(paid<0&&!trialSlotAvailable())break;const entry=generationQueue.splice(paid<0?0:paid,1)[0];clearTimeout(entry.timer);
+    if(entry.req.res?.destroyed){rejectGeneration(entry,'AI_SERVER_BUSY','Соединение закрыто.');continue;}
+    entry.resolve(grantGeneration(entry.trial,entry.req.quotaUserId));
+  }
+}
+async function acquireGeneration(req){
+  if(activeAccounts.has(req.quotaUserId)||generationQueue.some(e=>e.req.quotaUserId===req.quotaUserId))throw new TokenLimitError('Дождись завершения предыдущего запроса.','AI_BUSY');
+  if(generationBlocked()){rejectedGenerations++;if(!costPolicy.paused)notifyOverload('Достигнут порог памяти');throw new TokenLimitError('Генерация временно недоступна. Повтори позже.','AI_SERVER_BUSY',503);}
+  if(activeGenerations<costPolicy.max_active&&(!req.trial||trialSlotAvailable())&&(!generationQueue.length||(!req.trial&&!generationQueue.some(e=>!e.trial))))return grantGeneration(!!req.trial,req.quotaUserId);
+  if(generationQueue.length>=costPolicy.max_queue||(req.trial&&generationQueue.filter(e=>e.trial).length>=Math.max(1,Math.floor(costPolicy.max_queue/4)))||generationQueue.some(e=>e.req.quotaUserId===req.quotaUserId)){rejectedGenerations++;if(generationQueue.length>=costPolicy.max_queue)notifyOverload('Очередь генераций заполнена');throw new TokenLimitError('Сервер занят. Повтори через несколько секунд.','AI_SERVER_BUSY',503);}
+  return new Promise((resolve,reject)=>{
+    const entry={req,trial:!!req.trial,resolve,reject,timer:null};
+    entry.timer=setTimeout(()=>{const i=generationQueue.indexOf(entry);if(i>=0){generationQueue.splice(i,1);rejectGeneration(entry,'AI_SERVER_BUSY','Очередь занята. Повтори позже.');}},15000);
+    generationQueue.push(entry);drainGenerationQueue();
+  });
+}
+async function loadCostPolicy(){const result=await pool.query('SELECT * FROM cost_policy WHERE id=1');if(!result.rows[0])throw Error('Cost policy missing');costPolicy=result.rows[0];drainGenerationQueue();}
+async function costUserUsage(db,userId){
+  const r=await db.query(`SELECT COALESCE(SUM(cost_micro),0) AS used,COALESCE(SUM(cost_micro) FILTER(WHERE cost_model='gpt-6.2-astra'),0) AS deep FROM token_events WHERE telegram_id=$1 AND cost_at>=now()-interval '30 days'`,[userId]);
+  return {used:Number(r.rows[0].used),deep:Number(r.rows[0].deep)};
+}
+async function reserveMoney(db,userId,input,maxOutput,model,trial){
+  // Global row lock serializes all budget reservations across accounts/processes.
+  // No code locks this row and then a customer row: consistent lock order.
+  const pr=await db.query('SELECT * FROM cost_policy WHERE id=1 FOR UPDATE');
+  const p=pr.rows[0];if(!p)throw Error('Cost policy missing');
+  if(p.paused)throw new TokenLimitError('Генерация временно отключена.','AI_SERVER_BUSY',503);
+  const rates=priceRates(model,p.usd_rub),u=await costUserUsage(db,userId);
+  const daily=await db.query(`SELECT COALESCE(SUM(cost_micro),0) AS used,COALESCE(SUM(cost_micro) FILTER(WHERE cost_trial),0) AS trial FROM token_events WHERE cost_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
+  if(Number(daily.rows[0].used)>=p.global_day_rub*MICRO_RUB*0.8)notifyOverload('Использовано не менее 80% суточного бюджета ИИ');
+  let remaining=Math.min(p.account_rub*MICRO_RUB-u.used,p.global_day_rub*MICRO_RUB-Number(daily.rows[0].used));
+  if(model==='gpt-6.2-astra')remaining=Math.min(remaining,p.deep_rub*MICRO_RUB-u.deep);
+  if(trial)remaining=Math.min(remaining,p.trial_day_rub*MICRO_RUB-Number(daily.rows[0].trial));
+  const r=moneyReservation(input,maxOutput,rates,remaining);
+  return {...r,rates};
+}
+
 // TOKEN CONTROL — UTC calendar quotas, shared across every license of a Telegram account.
 const TOKEN_OUTPUT_MAX = 3000;
 const TOKEN_OUTPUT_MIN = 128;
@@ -1646,6 +1800,7 @@ function quotaError(res,error) {
   if (!(error instanceof TokenLimitError)) return false;
   res.set('Cache-Control','no-store');
   if (error.code==='AI_RATE_LIMIT'||error.code==='AI_BUSY') res.set('Retry-After','60');
+  if(error.code==='AI_SERVER_BUSY')res.set('Retry-After','15');
   res.status(error.status).json({error:error.message,code:error.code});
   return true;
 }
@@ -1698,7 +1853,7 @@ function calculateReservation(u,input) {
   if(maxOutput<TOKEN_OUTPUT_MIN) throw new TokenLimitError('Недостаточно токенов для этого запроса. Сократи текст или дождись обновления лимита.','AI_TOKEN_LIMIT');
   return {maxOutput,reserved:inputBudget+maxOutput};
 }
-async function reserveGeneration(userId,id,input,trial=null) {
+async function reserveGeneration(userId,id,input,trial=null,model) {
   return tokenTransaction(userId,async db=>{
     const r=await db.query(`SELECT started_at FROM token_events WHERE id=$1 AND telegram_id=$2 AND state='counting'`,[id,userId]);
     if(!r.rowCount) throw new TokenLimitError('Запрос устарел. Повтори попытку.','AI_BUSY');
@@ -1713,7 +1868,9 @@ async function reserveGeneration(userId,id,input,trial=null) {
       const budget=await db.query(`INSERT INTO trial_daily_budget(day,reserved_tokens) VALUES((now() AT TIME ZONE 'UTC')::date,$1) ON CONFLICT(day) DO UPDATE SET reserved_tokens=trial_daily_budget.reserved_tokens+EXCLUDED.reserved_tokens WHERE trial_daily_budget.reserved_tokens+EXCLUDED.reserved_tokens<=$2 RETURNING reserved_tokens`,[reserved,TRIAL_DAILY_BUDGET]);
       if(!budget.rowCount) throw new TokenLimitError('Общий лимит пробных решений на сегодня исчерпан. Попробуй завтра.','TRIAL_DAILY_BUDGET');
     }
-    await db.query(`UPDATE token_events SET state='running',charged=$2 WHERE id=$1`,[id,reserved]);
+    const money=await reserveMoney(db,userId,input,maxOutput,model,!!trial);
+    maxOutput=money.output;reserved=input+64+maxOutput;
+    await db.query(`UPDATE token_events SET state='running',charged=$2,cost_model=$3,cost_at=now(),cost_micro=$4,cost_input_rate=$5,cost_output_rate=$6,cost_trial=$7 WHERE id=$1`,[id,reserved,model,money.cost,money.rates.input,money.rates.output,!!trial]);
     return maxOutput;
   });
 }
@@ -1727,6 +1884,7 @@ async function settleTokenRequest(userId,id,response=null) {
   await tokenTransaction(userId,async db=>{
     await db.query(`UPDATE token_events SET state=CASE WHEN state='counting' THEN 'rejected' WHEN $3::bigint IS NULL THEN 'unknown' ELSE 'complete' END,
       charged=CASE WHEN state='running' AND $3::bigint IS NOT NULL THEN $3 ELSE charged END,
+      cost_micro=CASE WHEN state='running' AND cost_at IS NOT NULL AND $3::bigint IS NOT NULL THEN $4::bigint*cost_input_rate+$5::bigint*cost_output_rate ELSE cost_micro END,
       input_tokens=$4,output_tokens=$5,finished_at=now() WHERE id=$1 AND telegram_id=$2 AND state IN ('counting','running')`,[id,userId,usage?.total??null,usage?.input??null,usage?.output??null]);
   });
 }
@@ -1741,29 +1899,34 @@ async function countInputTokens(payload) {
   });
   if(!r.ok) throw new Error(`Input token count HTTP ${r.status}`);
   const data=await r.json();
-  if(!Number.isSafeInteger(data.input_tokens)||data.input_tokens<0) throw new Error('Invalid token count');
+  if(!Number.isSafeInteger(data.input_tokens)||data.input_tokens<0||data.input_tokens>60000) throw new Error('Invalid or excessive token count');
   return data.input_tokens;
 }
 async function controlledResponse(req,kind,payload) {
   const userId=req.quotaUserId;
-  const id=await beginTokenRequest(userId,kind);
-  let response;
+  const release=await acquireGeneration(req);
+  let id,response;
   try {
+    const model=routeModel(kind,req.body,!!req.trial);
+    payload={...payload,model};
+    if(model==='gpt-6-luna')payload.reasoning={effort:'low'};
+    else if(kind!=='ai_chat')payload.reasoning={effort:'medium'};
+    id=await beginTokenRequest(userId,kind);
     let input;
     try { input=await countInputTokens(payload); }
     catch(e) { console.error('Token count:',e.message); throw new TokenLimitError('Подсчёт токенов временно недоступен. Повтори позже.','AI_COUNT_UNAVAILABLE',503); }
-    const maxOutput=await reserveGeneration(userId,id,input,req.trial?{key:req.trialKey,device:req.trialDevice}:null);
-    response=await client.responses.create({...payload,max_output_tokens:maxOutput},{maxRetries:0,timeout:90000});
+    const maxOutput=await reserveGeneration(userId,id,input,req.trial?{key:req.trialKey,device:req.trialDevice}:null,model);
+    response=await client.responses.create({...payload,max_output_tokens:maxOutput,service_tier:'default',store:false,prompt_cache_options:{ttl:'30m'}},{maxRetries:0,timeout:90000});
   } finally {
     // A failed/ambiguous generation keeps its reservation, avoiding free retries.
-    await settleTokenRequest(userId,id,response);
+    try{if(id)await settleTokenRequest(userId,id,response);}finally{release();}
   }
   await recordAdminUsage(kind,response);
   return response;
 }
 app.get('/license/usage',requireLicense,async(req,res)=>{
   res.set('Cache-Control','no-store');
-  try { const u=await tokenUsage(pool,req.quotaUserId); res.json(req.trial?{...u,...req.license}:u); }
+  try { const u=await tokenUsage(pool,req.quotaUserId),cost=await costUserUsage(pool,req.quotaUserId);const r=await pool.query('SELECT account_rub,deep_rub FROM cost_policy WHERE id=1');const p=r.rows[0];const data={...u,costUsedRub:cost.used/MICRO_RUB,costLimitRub:p.account_rub,deepUsedRub:cost.deep/MICRO_RUB,deepLimitRub:p.deep_rub};res.json(req.trial?{...data,...req.license}:data); }
   catch(e) {console.error('Token usage:',e.message);res.status(503).json({error:'Не удалось получить лимиты ИИ.'});}
 });
 
@@ -2115,7 +2278,7 @@ app.post('/ai-chat',requireLicense,async(req,res)=>{
   const options=aiChatOptions(req.body);
   if(!options)return res.status(400).json({error:'Проверь режим, текст сообщения (до 6000 символов) и историю чата.'});
   try{
-    const response=await controlledResponse(req,'ai_chat',aiChatPayload(options,MODEL));
+    const response=await controlledResponse(req,'ai_chat',aiChatPayload(options,routeModel('ai_chat',options,false)));
     const answer=String(response.output_text||'').trim();
     if(!answer)return res.status(422).json({error:'Модель не успела сформировать ответ. Выбери более быстрый режим или сократи вопрос. Токены за запрос могут быть учтены.'});
     return res.json({answer,mode:options.mode,incomplete:response.status==='incomplete'});
@@ -2131,6 +2294,9 @@ app.listen(PORT, "0.0.0.0", async () => {
 
   try {
     await initializeDatabase();
+    await loadCostPolicy();
+    const sample=()=>{loadHistory.push({...loadSnapshot(),time:new Date().toISOString()});if(loadHistory.length>120)loadHistory.shift();};
+    sample();setInterval(sample,30000).unref();
     await configureTelegramWebhook();
 
     console.log("Сервер полностью готов к работе");
