@@ -1,9 +1,9 @@
-const CACHE_NAME = "yhai-pwa-v10-token-control";
+const CACHE_NAME = "yhai-pwa-v11-trial-access";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
-  "/app.js",
+  "/app.js?v=trial1",
   "/token-profile.js",
   "/manifest.webmanifest",
   "/icons/book-192.png",

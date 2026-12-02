@@ -23,13 +23,14 @@
         <div class="brand-mark"><img class="yhai-book-icon" src="/icons/book-192.png" width="192" height="192" alt="" aria-hidden="true"></div>
         <p class="eyebrow">YANDEX HOMEWORK AI</p>
         <h1>Твой умный помощник</h1>
-        <p class="muted">Введи лицензионный ключ, полученный после покупки.</p>
+        <p class="muted">Введи оплаченный или бесплатный пробный ключ.</p>
         <form id="activate-form" class="panel activation-panel">
           <label for="license-key">Лицензионный ключ</label>
           <input id="license-key" autocomplete="off" placeholder="YHAI-XXXX-XXXX-XXXX-XXXX" required>
           <button class="primary full" id="activate-button">Активировать доступ</button>
           <p id="activation-message" class="message"></p>
         </form>
+        <div class="panel activation-panel" style="border:1px solid #22d3ee80"><b>🎁 Попробуй бесплатно</b><p class="muted">3 решения на один Telegram-аккаунт. Без оплаты.</p><a class="secondary" style="display:block;text-align:center;text-decoration:none" href="https://t.me/serversaiaiabot?start=trial" target="_blank" rel="noopener noreferrer">Получить пробный ключ в Telegram</a></div>
         <p class="tiny muted">Ключ привязывается к этому браузеру. Для переноса на другое устройство обратись в поддержку.</p>
         <p class="tiny muted" style="line-height:1.8"><a style="color:inherit" href="/offer.html" target="_blank" rel="noopener">Публичная оферта</a> · <a style="color:inherit" href="/privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a></p>
       </section>
@@ -42,6 +43,11 @@
           </div>
           <button id="theme-toggle" class="icon-btn" aria-label="Сменить тему">☼</button>
         </header>
+        <div id="trial-status" class="panel hidden" style="margin:8px 0;border:1px solid #a78bfa80">
+          <b>🎁 Пробный доступ</b><p id="trial-remaining" aria-live="polite">Проверяем остаток…</p>
+          <p id="trial-voice-note" class="tiny muted hidden">Голосовой помощник — в Premium.</p>
+          <a style="color:inherit" href="https://t.me/serversaiaiabot" target="_blank" rel="noopener noreferrer">Открыть магазин подписок ↗</a>
+        </div>
 
         <section id="screen-home" class="screen">
           <div class="greeting">
@@ -184,7 +190,7 @@
   </dialog>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=trial1"></script>
   <script src="/token-profile.js"></script>
 </body>
 </html>

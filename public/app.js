@@ -3,6 +3,7 @@
   const $ = id => document.getElementById(id);
   const state = {
     key: localStorage.getItem("yhai_license_key") || "",
+    trial: false,
     device: localStorage.getItem("yhai_device_id") || crypto.randomUUID(),
     history: [],
     chatMode: "Как учитель",
@@ -43,8 +44,10 @@
     if (!state.key) return false;
     try {
       const data = await request("/license/verify");
-      $("license-state").textContent = "Активна";
-      $("license-expiry").textContent = data.license?.expiresAt ? `Действует до: ${new Date(data.license.expiresAt).toLocaleDateString("ru-RU")}` : "Подписка активна";
+      state.trial=Boolean(data.license?.trial);
+      renderTrial(data.license?.trialRemaining);
+      $("license-state").textContent = state.trial?"Пробный доступ":"Активна";
+      $("license-expiry").textContent = data.license?.expiresAt ? `Действует до: ${new Date(data.license.expiresAt).toLocaleDateString("ru-RU")}` : state.trial?"3 бесплатных решения на аккаунт":"Подписка активна";
       return true;
     } catch (e) {
       if (e.code === "DEVICE_MISMATCH") message("activation-message", "Ключ уже привязан к другому устройству.");
@@ -53,6 +56,11 @@
     }
   }
 
+  function renderTrial(remaining) {
+    const panel=$("trial-status");panel.classList.toggle("hidden",!state.trial);
+    $("trial-voice-note").classList.toggle("hidden",!state.trial);
+    if(state.trial&&Number.isInteger(remaining)) $("trial-remaining").textContent=`Осталось ${remaining} из 3 бесплатных решений`;
+  }
   async function activate(event) {
     event.preventDefault();
     const key = $("license-key").value.trim().toUpperCase();
@@ -99,8 +107,9 @@
       $("answer").textContent=data.answer||"Ответ отсутствует.";
       if(data.visual) { $("visual").textContent=[data.visual.title,data.visual.description,data.visual.scheme].filter(Boolean).join("\n\n"); show("visual"); } else hide("visual");
       show("answer-wrap"); message("solve-message","Готово",true);
+      if(state.trial) renderTrial(data.trialRemaining);
     } catch(e) { message("solve-message",e.message); if(e.code==="LICENSE_EXPIRED"||e.code==="DEVICE_MISMATCH") { localStorage.removeItem("yhai_license_key"); state.key=""; hide("workspace"); show("activation"); } }
-    finally { btn.disabled=false; btn.textContent="✦ Решить задание"; }
+    finally { btn.disabled=false; btn.textContent="✦ Решить задание"; if(state.trial&&state.key) await verifyLicense(); }
   }
   $("solve-button").addEventListener("click",solve);
   $("manual-button").addEventListener("click",()=>{ $("task-input").focus(); $("task-input").scrollIntoView({behavior:"smooth",block:"center"}); });
@@ -140,7 +149,7 @@
     } catch(e) { $("chat-status").textContent=e.message; }
     finally { btn.disabled=false; }
   }
-  $("voice-card").addEventListener("click",()=>$("voice-dialog").showModal());
+  $("voice-card").addEventListener("click",()=>{if(state.trial){message("solve-message","Голосовой помощник доступен по подписке Premium.");return;}$("voice-dialog").showModal();});
   $("chat-form").addEventListener("submit",e=>{e.preventDefault();sendChat($("chat-input").value);});
   document.querySelectorAll(".mode-choice").forEach(b=>b.addEventListener("click",()=>{state.chatMode=b.dataset.mode;document.querySelectorAll(".mode-choice").forEach(x=>x.classList.toggle("selected",x===b));}));
   function speak(text) {
