@@ -2079,6 +2079,49 @@ ${styleInstructions}
   }
 });
 
+// AI Chat — separate from the existing voice assistant. Premium, shared quota.
+const AI_CHAT_MODES = Object.freeze({
+  instant: {effort:'low', instruction:'Отвечай кратко и прямо. Для простых задач достаточно основного объяснения.'},
+  thinking: {effort:'medium', instruction:'Объясняй решение по шагам, проверяй результат и указывай допущения.'},
+  deep: {effort:'high', instruction:'Тщательно анализируй сложные задачи, проверяй вычисления и альтернативные подходы. Показывай полезное обоснование, а не скрытые рассуждения.'},
+  tutor: {effort:'medium', instruction:'Работай как терпеливый репетитор: выясняй уровень, давай подсказки, простые примеры и вопросы для самопроверки.'},
+  research: {effort:'medium', instruction:'Анализируй только предоставленные источники, отделяй их содержание от предположений. Если источников недостаточно, попроси текст или выдержки. Не утверждай, что искал в интернете.'}
+});
+function aiChatOptions(body){
+  const mode=body?.mode;
+  if(typeof mode!=='string'||!Object.hasOwn(AI_CHAT_MODES,mode))return null;
+  const message=typeof body?.message==='string'?body.message.trim():'';
+  if(!message||message.length>6000)return null;
+  const raw=body?.history??[];
+  if(!Array.isArray(raw)||raw.length>10||raw.length%2!==0)return null;
+  const history=[];
+  for(let i=0;i<raw.length;i++){
+    const item=raw[i];
+    if(!item||item.role!==(i%2===0?'user':'assistant')||typeof item.content!=='string'||!item.content.trim()||item.content.length>3000)return null;
+    history.push({role:item.role,content:item.content});
+  }
+  return {mode,message,history};
+}
+function aiChatPayload(options,model){
+  const config=AI_CHAT_MODES[options.mode];
+  const payload={model,instructions:'Ты — Homework AI, учебный ИИ-помощник. Отвечай на языке пользователя. Не выдумывай факты, ссылки или выполненные действия. Уважай приватность и возраст ученика. Не заявляй о доступе к интернету или файлам: в этом режиме его нет. '+config.instruction,input:[...options.history,{role:'user',content:options.message}]};
+  // Only explicitly supported configured model families. Other models use prompt modes.
+  if(/^gpt-6\.2-(astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model))payload.reasoning={effort:config.effort};
+  return payload;
+}
+app.post('/ai-chat',requireLicense,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(req.trial)return res.status(403).json({error:'ИИ-чат доступен в Premium.',code:'TRIAL_PREMIUM_ONLY'});
+  const options=aiChatOptions(req.body);
+  if(!options)return res.status(400).json({error:'Проверь режим, текст сообщения (до 6000 символов) и историю чата.'});
+  try{
+    const response=await controlledResponse(req,'ai_chat',aiChatPayload(options,MODEL));
+    const answer=String(response.output_text||'').trim();
+    if(!answer)return res.status(422).json({error:'Модель не успела сформировать ответ. Выбери более быстрый режим или сократи вопрос. Токены за запрос могут быть учтены.'});
+    return res.json({answer,mode:options.mode,incomplete:response.status==='incomplete'});
+  }catch(error){if(quotaError(res,error))return;console.error('AI Chat:',error.message);return res.status(503).json({error:'Не удалось получить ответ. Повтори позже. Автоматического повторного запроса нет.'});}
+});
+
 // ==========================================
 // ЗАПУСК
 // ==========================================
