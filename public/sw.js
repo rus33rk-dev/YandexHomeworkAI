@@ -1,10 +1,14 @@
-const CACHE_NAME = "yhai-pwa-v11-trial-access";
+const CACHE_NAME = "yhai-pwa-v12-study";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
-  "/app.js?v=trial1",
+  "/app.js?v=study1",
   "/token-profile.js",
+  "/study.css?v=1",
+  "/study.js?v=1",
+  "/study-export.js?v=1",
+  "/vendor/pptxgen.bundle.js",
   "/manifest.webmanifest",
   "/icons/book-192.png",
   "/icons/book-512.png",
@@ -38,7 +42,7 @@ self.addEventListener("fetch", event => {
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
-  if (url.pathname.startsWith("/license/") ||
+  if (url.pathname.startsWith("/license/") || url.pathname.startsWith("/study/") ||
       ["/solve", "/chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
 
   // Legal pages are always loaded from the network and never cached as the app shell.

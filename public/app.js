@@ -92,7 +92,7 @@
   }
 
   function switchScreen(name) {
-    ["home","personal","profile"].forEach(s => $("screen-"+s).classList.toggle("hidden",s!==name));
+    ["home","personal","study","profile"].forEach(s => $("screen-"+s).classList.toggle("hidden",s!==name));
     document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.screen===name));
   }
   document.querySelectorAll(".nav-item").forEach(b=>b.addEventListener("click",()=>switchScreen(b.dataset.screen)));

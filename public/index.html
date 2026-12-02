@@ -14,6 +14,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/book-192.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/book-32.png">
   <link rel="stylesheet" href="/styles.css?v=neon22-book1">
+  <link rel="stylesheet" href="/study.css?v=1">
   <title>Yandex Homework AI</title>
 </head>
 <body>
@@ -109,6 +110,30 @@
           <div id="personal-content"></div>
         </section>
 
+        <section id="screen-study" class="screen hidden">
+          <div class="study-hero"><strong>✦ HOMEWORK AI · PREMIUM</strong><h1>Учебная студия</h1><p>Создавай учебные материалы и готовься к экзаменам в одном месте.</p></div>
+          <div class="study-tabs" role="group" aria-label="Раздел учебной студии">
+            <button type="button" class="study-choice" data-study-tab="studio" aria-pressed="true">AI Studio</button><button type="button" class="study-choice" data-study-tab="exam" aria-pressed="false">ОГЭ / ЕГЭ</button>
+          </div>
+          <div class="panel study-lock hidden" id="study-lock"><b>Доступно в Premium</b><p>Три бесплатные задачи остаются доступными на главной. Учебная студия не списывает пробные попытки.</p><a class="secondary" href="https://t.me/serversaiaiabot" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center">Выбрать подписку ↗</a></div>
+          <form id="study-form" class="panel study-form">
+            <div class="study-types" id="study-types" role="group" aria-label="Тип материала">
+              <button type="button" class="study-choice" data-study-type="notes" aria-pressed="true">Конспект</button><button type="button" class="study-choice" data-study-type="report" aria-pressed="false">Доклад</button><button type="button" class="study-choice" data-study-type="slides" aria-pressed="false">Презентация</button>
+            </div>
+            <div id="study-exam-fields" class="hidden">
+              <div class="study-pair"><label>Экзамен<select id="study-exam"><option>ОГЭ</option><option>ЕГЭ</option></select></label><label>Сложность<select id="study-difficulty"><option>Базовый</option><option selected>Средний</option><option>Сложный</option></select></label></div>
+              <div class="study-tabs" role="group" aria-label="Режим подготовки" style="margin:12px 0 0"><button type="button" class="study-choice" data-exam-type="quiz" aria-pressed="true">5 вопросов</button><button type="button" class="study-choice" data-exam-type="plan" aria-pressed="false">План на 7 дней</button></div>
+            </div>
+            <div class="study-pair"><label>Предмет<select id="study-subject"></select></label><label id="study-grade-label">Класс<select id="study-grade"></select></label></div>
+            <label id="study-count-label" class="hidden">Количество слайдов<select id="study-count"><option>5</option><option selected>7</option><option>9</option></select></label>
+            <label>Тема<textarea id="study-topic" maxlength="500" required placeholder="Например: законы Ньютона"></textarea></label>
+            <p class="study-warning" id="study-hint">Материал создаёт ИИ. Проверяй факты и не добавляй личные данные. Генерация учитывается в общих лимитах токенов.</p>
+            <button type="submit" id="study-generate" class="primary full">✦ Создать конспект</button>
+            <p id="study-status" class="study-message" role="status" aria-live="polite"></p>
+          </form>
+          <section id="study-result" class="panel study-output hidden" aria-label="Результат"></section>
+        </section>
+
         <section id="screen-profile" class="screen hidden">
           <div class="profile-hero">
             <div class="avatar"><img class="yhai-book-icon" src="/icons/book-192.png" width="192" height="192" alt="" aria-hidden="true"></div>
@@ -138,12 +163,13 @@
             <small id="token-reset-text" class="muted">Обновление лимитов по UTC</small>
             <button type="button" class="secondary" id="token-refresh">Обновить лимиты</button>
           </div>
-          <p class="version">Версия интерфейса Neon 2.2</p>
+          <p class="version">Версия интерфейса Neon 2.3 · Study</p>
         </section>
 
         <nav class="bottom-nav">
           <button class="nav-item active" data-screen="home"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v11H3z M9 21v-8h6v8"/></svg></span>Главная</button>
           <button class="nav-item" data-screen="personal"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 9-5 9 5-9 5z M3 12l9 5 9-5 M3 17l9 5 9-5"/></svg></span>Личные</button>
+          <button class="nav-item" data-screen="study"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z M6 11v6l6 3 6-3v-6 M22 9v7"/></svg></span>Учёба</button>
           <button class="nav-item" data-screen="profile"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3"/></svg></span>Профиль</button>
         </nav>
       </section>
@@ -190,7 +216,10 @@
   </dialog>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="/app.js?v=trial1"></script>
+  <script src="/app.js?v=study1"></script>
   <script src="/token-profile.js"></script>
+  <script src="/vendor/pptxgen.bundle.js"></script>
+  <script src="/study-export.js?v=1"></script>
+  <script src="/study.js?v=1"></script>
 </body>
 </html>
