@@ -175,10 +175,11 @@
             <small class="muted">Месячный лимит · общий на все устройства</small>
             <p id="token-month-text" aria-live="polite">Загрузка…</p><progress id="token-month-bar" max="1" value="0" style="width:100%;height:10px;accent-color:#a78bfa" aria-label="Месячный лимит"></progress>
             <small class="muted">Суточный лимит</small><p id="token-day-text">—</p><progress id="token-day-bar" max="1" value="0" style="width:100%;height:10px;accent-color:#22d3ee" aria-label="Суточный лимит"></progress>
+            <small class="muted">Бюджет ИИ за последние 30 суток (включая резерв)</small><p id="token-cost-text" aria-live="polite">—</p><progress id="token-cost-bar" max="100" value="0" style="width:100%;height:10px;accent-color:#a78bfa" aria-label="Бюджет ИИ"></progress><small id="token-deep-text" class="muted">Deep Thinking: —</small><small class="muted">При исчерпании бюджета можно дождаться освобождения лимита. Для дорогих режимов есть отдельный подлимит.</small>
             <small id="token-reset-text" class="muted">Обновление лимитов по UTC</small>
             <button type="button" class="secondary" id="token-refresh">Обновить лимиты</button>
           </div>
-          <p class="version">Версия интерфейса Neon 2.3 · Study</p>
+          <p class="version">Версия интерфейса Neon 2.5 · Cost Control</p>
         </section>
 
         <nav class="bottom-nav">
@@ -233,7 +234,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script src="/app.js?v=chat1"></script>
-  <script src="/token-profile.js"></script>
+  <script src="/token-profile.js?v=cost1"></script>
   <script src="/vendor/pptxgen.bundle.js"></script>
   <script src="/study-export.js?v=1"></script>
   <script src="/study.js?v=1"></script>

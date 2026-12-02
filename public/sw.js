@@ -1,10 +1,10 @@
-const CACHE_NAME = "yhai-pwa-v13-ai-chat";
+const CACHE_NAME = "yhai-pwa-v14-cost-control";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
   "/app.js?v=chat1",
-  "/token-profile.js",
+  "/token-profile.js?v=cost1",
   "/study.css?v=1",
   "/study.js?v=1",
   "/ai-chat.css?v=1",
