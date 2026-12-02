@@ -52,7 +52,7 @@
     } catch (e) {
       if (e.code === "DEVICE_MISMATCH") message("activation-message", "Ключ уже привязан к другому устройству.");
       if (e.code === "LICENSE_EXPIRED") message("activation-message", "Срок действия подписки закончился.");
-      localStorage.removeItem("yhai_license_key"); state.key = ""; return false;
+      localStorage.removeItem("yhai_license_key"); state.key = ""; window.dispatchEvent(new Event("yhai-account-change")); return false;
     }
   }
 
@@ -73,7 +73,7 @@
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || "Не удалось активировать лицензию");
-      state.key = key; localStorage.setItem("yhai_license_key", key);
+      state.key = key; localStorage.setItem("yhai_license_key", key); window.dispatchEvent(new Event("yhai-account-change"));
       await enterWorkspace();
     } catch(e) { message("activation-message", e.message); }
     finally { button.disabled = false; button.textContent = "Активировать доступ"; }
@@ -92,7 +92,7 @@
   }
 
   function switchScreen(name) {
-    ["home","personal","study","profile"].forEach(s => $("screen-"+s).classList.toggle("hidden",s!==name));
+    ["home","personal","study","ai-chat","profile"].forEach(s => $("screen-"+s).classList.toggle("hidden",s!==name));
     document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.screen===name));
   }
   document.querySelectorAll(".nav-item").forEach(b=>b.addEventListener("click",()=>switchScreen(b.dataset.screen)));
@@ -108,7 +108,7 @@
       if(data.visual) { $("visual").textContent=[data.visual.title,data.visual.description,data.visual.scheme].filter(Boolean).join("\n\n"); show("visual"); } else hide("visual");
       show("answer-wrap"); message("solve-message","Готово",true);
       if(state.trial) renderTrial(data.trialRemaining);
-    } catch(e) { message("solve-message",e.message); if(e.code==="LICENSE_EXPIRED"||e.code==="DEVICE_MISMATCH") { localStorage.removeItem("yhai_license_key"); state.key=""; hide("workspace"); show("activation"); } }
+    } catch(e) { message("solve-message",e.message); if(e.code==="LICENSE_EXPIRED"||e.code==="DEVICE_MISMATCH") { localStorage.removeItem("yhai_license_key"); state.key="";window.dispatchEvent(new Event("yhai-account-change")); hide("workspace"); show("activation"); } }
     finally { btn.disabled=false; btn.textContent="✦ Решить задание"; if(state.trial&&state.key) await verifyLicense(); }
   }
   $("solve-button").addEventListener("click",solve);

@@ -1,12 +1,14 @@
-const CACHE_NAME = "yhai-pwa-v12-study";
+const CACHE_NAME = "yhai-pwa-v13-ai-chat";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
-  "/app.js?v=study1",
+  "/app.js?v=chat1",
   "/token-profile.js",
   "/study.css?v=1",
   "/study.js?v=1",
+  "/ai-chat.css?v=1",
+  "/ai-chat.js?v=1",
   "/study-export.js?v=1",
   "/vendor/pptxgen.bundle.js",
   "/manifest.webmanifest",
@@ -43,7 +45,7 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
   if (url.pathname.startsWith("/license/") || url.pathname.startsWith("/study/") ||
-      ["/solve", "/chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
+      ["/solve", "/chat", "/ai-chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
 
   // Legal pages are always loaded from the network and never cached as the app shell.
   if (["/offer.html", "/privacy.html", "/legal.css"].includes(url.pathname)) return;

@@ -15,6 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/book-32.png">
   <link rel="stylesheet" href="/styles.css?v=neon22-book1">
   <link rel="stylesheet" href="/study.css?v=1">
+  <link rel="stylesheet" href="/ai-chat.css?v=1">
   <title>Yandex Homework AI</title>
 </head>
 <body>
@@ -134,6 +135,20 @@
           <section id="study-result" class="panel study-output hidden" aria-label="Результат"></section>
         </section>
 
+        <section id="screen-ai-chat" class="screen hidden">
+          <header class="aic-hero"><div class="aic-kicker">✦ HOMEWORK AI <span>PREMIUM</span></div><h1>Твой ИИ-чат</h1><p>Обсуждай задачи, разбирай темы и задавай вопросы.</p></header>
+          <div id="aic-lock" class="panel hidden"><b>ИИ-чат — функция Premium</b><p>Пробные три решения доступны на главной.</p><a class="secondary" href="https://t.me/serversaiaiabot" target="_blank" rel="noopener noreferrer">Выбрать подписку ↗</a></div>
+          <div id="aic-main" class="hidden">
+            <div class="aic-toolbar"><button type="button" class="secondary" id="aic-new">＋ Новый чат</button><button type="button" class="secondary" id="aic-history" aria-expanded="false">История</button></div>
+            <div id="aic-history-panel" class="panel hidden"><div class="aic-history-heading"><b>Мои диалоги</b><button type="button" class="secondary" id="aic-clear">Очистить</button></div><div id="aic-list"></div></div>
+            <div class="panel aic-mode-panel"><label for="aic-mode">Режим ответа</label><select id="aic-mode"><option value="instant">⚡ Instant — быстро</option><option value="thinking" selected>✦ Thinking — подробно</option><option value="deep">◉ Deep Thinking — углублённо</option><option value="tutor">▤ Tutor — репетитор</option><option value="research">⌕ Research — по твоим источникам</option></select><p class="tiny muted" id="aic-mode-hint"></p></div>
+            <div class="aic-thread" id="aic-thread" aria-label="Диалог"></div>
+            <p class="aic-status" id="aic-status" role="status" aria-live="polite"></p>
+            <form class="panel aic-compose" id="aic-form"><label for="aic-input" class="aic-sr">Сообщение для ИИ</label><textarea id="aic-input" rows="3" maxlength="6000" placeholder="Задай вопрос или вставь условие задания…" required></textarea><div class="aic-compose-foot"><small id="aic-count">0 / 6000</small><button class="primary" type="submit" id="aic-send">Отправить ↑</button></div></form>
+            <p class="tiny muted aic-note">История хранится в этом браузере, последние сообщения отправляются в ИИ для контекста. Не вводи личные данные. Токены учитываются в общем лимите. ИИ может ошибаться.</p>
+          </div>
+        </section>
+
         <section id="screen-profile" class="screen hidden">
           <div class="profile-hero">
             <div class="avatar"><img class="yhai-book-icon" src="/icons/book-192.png" width="192" height="192" alt="" aria-hidden="true"></div>
@@ -170,6 +185,7 @@
           <button class="nav-item active" data-screen="home"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v11H3z M9 21v-8h6v8"/></svg></span>Главная</button>
           <button class="nav-item" data-screen="personal"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 7 9-5 9 5-9 5z M3 12l9 5 9-5 M3 17l9 5 9-5"/></svg></span>Личные</button>
           <button class="nav-item" data-screen="study"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z M6 11v6l6 3 6-3v-6 M22 9v7"/></svg></span>Учёба</button>
+          <button class="nav-item" data-screen="ai-chat"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-4a8 8 0 1 1 14-4Z"/><path d="m12 6 1.2 3.8 3.8 1.2-3.8 1.2L12 16l-1.2-3.8L7 11l3.8-1.2Z"/></svg></span>ИИ-чат</button>
           <button class="nav-item" data-screen="profile"><span><svg width="24" height="24" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M4 22v-3a8 8 0 0 1 16 0v3"/></svg></span>Профиль</button>
         </nav>
       </section>
@@ -216,10 +232,11 @@
   </dialog>
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="/app.js?v=study1"></script>
+  <script src="/app.js?v=chat1"></script>
   <script src="/token-profile.js"></script>
   <script src="/vendor/pptxgen.bundle.js"></script>
   <script src="/study-export.js?v=1"></script>
   <script src="/study.js?v=1"></script>
+  <script src="/ai-chat.js?v=1"></script>
 </body>
 </html>
