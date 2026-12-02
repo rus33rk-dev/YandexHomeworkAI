@@ -1,9 +1,10 @@
-const CACHE_NAME = "yhai-pwa-v9-admin";
+const CACHE_NAME = "yhai-pwa-v10-token-control";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
   "/app.js",
+  "/token-profile.js",
   "/manifest.webmanifest",
   "/icons/book-192.png",
   "/icons/book-512.png",
@@ -36,7 +37,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
+  if (url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
   if (url.pathname.startsWith("/license/") ||
       ["/solve", "/chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
 

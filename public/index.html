@@ -124,6 +124,14 @@
             <small id="license-expiry" class="muted"></small>
             <button id="change-license" class="secondary">Управление лицензией</button>
           </div>
+          <div class="panel license-panel" id="token-usage-panel">
+            <div><b>Использование ИИ</b><span id="token-usage-state" class="status-dot">—</span></div>
+            <small class="muted">Месячный лимит · общий на все устройства</small>
+            <p id="token-month-text" aria-live="polite">Загрузка…</p><progress id="token-month-bar" max="1" value="0" style="width:100%;height:10px;accent-color:#a78bfa" aria-label="Месячный лимит"></progress>
+            <small class="muted">Суточный лимит</small><p id="token-day-text">—</p><progress id="token-day-bar" max="1" value="0" style="width:100%;height:10px;accent-color:#22d3ee" aria-label="Суточный лимит"></progress>
+            <small id="token-reset-text" class="muted">Обновление лимитов по UTC</small>
+            <button type="button" class="secondary" id="token-refresh">Обновить лимиты</button>
+          </div>
           <p class="version">Версия интерфейса Neon 2.2</p>
         </section>
 
@@ -177,5 +185,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script src="/app.js"></script>
+  <script src="/token-profile.js"></script>
 </body>
 </html>
