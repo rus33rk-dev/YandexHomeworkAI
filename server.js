@@ -138,6 +138,26 @@ async function initializeDatabase() {
       PRIMARY KEY(day,kind,model)
     );
 
+    CREATE TABLE IF NOT EXISTS token_policy (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      day_limit INTEGER NOT NULL CHECK(day_limit BETWEEN 128 AND 100000000),
+      month_limit INTEGER NOT NULL CHECK(month_limit BETWEEN day_limit AND 100000000)
+    );
+    INSERT INTO token_policy(id,day_limit,month_limit) VALUES(1,20000,300000) ON CONFLICT(id) DO NOTHING;
+    CREATE TABLE IF NOT EXISTS token_overrides (
+      telegram_id BIGINT PRIMARY KEY REFERENCES customers(telegram_id),
+      day_limit INTEGER NOT NULL CHECK(day_limit BETWEEN 128 AND 100000000),
+      month_limit INTEGER NOT NULL CHECK(month_limit BETWEEN day_limit AND 100000000)
+    );
+    CREATE TABLE IF NOT EXISTS token_events (
+      id UUID PRIMARY KEY, telegram_id BIGINT NOT NULL REFERENCES customers(telegram_id),
+      kind TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('counting','running','complete','unknown','rejected')),
+      started_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ,
+      charged BIGINT NOT NULL DEFAULT 0 CHECK(charged>=0), input_tokens BIGINT, output_tokens BIGINT
+    );
+    CREATE INDEX IF NOT EXISTS token_events_account_time ON token_events(telegram_id,started_at);
+    CREATE INDEX IF NOT EXISTS token_events_time ON token_events(started_at);
+
     CREATE INDEX IF NOT EXISTS idx_orders_telegram_id
       ON orders(telegram_id);
 
@@ -213,7 +233,8 @@ adminRouter.post("/api/overview", async (req, res) => {
       pool.query(`SELECT id::text,telegram_id::text,product_code,amount,currency,payment_provider,payment_status,created_at,paid_at FROM orders ORDER BY id DESC LIMIT 100`),
       pool.query(`SELECT l.id::text,l.telegram_id::text,l.plan_code,l.starts_at,l.expires_at,l.status,RIGHT(l.license_key,4) AS key_suffix,cardinality(ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(l.device_ids,ARRAY[]::text[]) || ARRAY[l.device_id]) AS x WHERE x IS NOT NULL AND x<>'')) AS devices,o.payment_provider,o.payment_status FROM licenses l LEFT JOIN orders o ON o.id=l.order_id ORDER BY l.id DESC LIMIT 100`)
     ]);
-    res.json({stats:stats.rows[0],daily:daily.rows,usage:usage.rows,users:users.rows,orders:orders.rows,licenses:licenses.rows,generatedAt:new Date().toISOString()});
+    const tokens=await pool.query(`SELECT COALESCE(SUM(charged),0) AS charged_month, COALESCE(SUM(charged) FILTER(WHERE state='unknown' OR (state='running' AND started_at<now()-interval '10 minutes')),0) AS unknown_month, COUNT(DISTINCT telegram_id) FILTER(WHERE charged>0) AS accounts_month FROM token_events WHERE started_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
+    res.json({stats:stats.rows[0],daily:daily.rows,usage:usage.rows,users:users.rows,orders:orders.rows,licenses:licenses.rows,tokenControl:tokens.rows[0],generatedAt:new Date().toISOString()});
   } catch (error) { console.error("Admin overview:",error.message); res.status(500).json({error:"Не удалось загрузить статистику."}); }
 });
 adminRouter.post("/api/licenses/:id", async (req,res) => {
@@ -229,14 +250,48 @@ adminRouter.post("/api/licenses/:id", async (req,res) => {
     res.json({ok:true});
   } catch(error) {console.error("Admin action:",error.message);res.status(500).json({error:"Не удалось изменить лицензию."});}
 });
+async function tokenAdminSnapshot(search='') {
+  const p=await pool.query('SELECT day_limit,month_limit FROM token_policy WHERE id=1');
+  const users=await pool.query(`SELECT c.telegram_id::text,c.first_name,c.username,(o.telegram_id IS NOT NULL) AS custom,
+    COALESCE(o.day_limit,p.day_limit) AS day_limit,COALESCE(o.month_limit,p.month_limit) AS month_limit,
+    COALESCE(u.day_used,0) AS day_used,COALESCE(u.month_used,0) AS month_used,COALESCE(u.unknown,0) AS unknown
+    FROM customers c CROSS JOIN token_policy p LEFT JOIN token_overrides o ON o.telegram_id=c.telegram_id
+    LEFT JOIN LATERAL (SELECT SUM(charged) FILTER (WHERE started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS day_used,
+      SUM(charged) AS month_used, SUM(charged) FILTER(WHERE state='unknown' OR (state='running' AND started_at<now()-interval '10 minutes')) AS unknown FROM token_events e
+      WHERE e.telegram_id=c.telegram_id AND started_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') u ON true
+    WHERE p.id=1 AND ($1='' OR c.telegram_id::text=$1) ORDER BY c.created_at DESC LIMIT 100`,[search]);
+  const totals=await pool.query(`SELECT COALESCE(SUM(charged),0) AS charged_month,COALESCE(SUM(charged) FILTER(WHERE state='unknown' OR (state='running' AND started_at<now()-interval '10 minutes')),0) AS unknown_month,
+    COUNT(DISTINCT telegram_id) FILTER(WHERE charged>0) AS accounts_month FROM token_events WHERE started_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
+  return {policy:p.rows[0],users:users.rows,totals:totals.rows[0]};
+}
+function validLimits(day,month) {return Number.isSafeInteger(day)&&Number.isSafeInteger(month)&&day>=128&&month>=day&&month<=100000000;}
+adminRouter.post('/api/token-limits',async(req,res)=>{
+  const search=String(req.body?.telegramId||'');
+  if(search&&!/^\d{1,19}$/.test(search)) return res.status(400).json({error:'Некорректный Telegram ID.'});
+  try {res.json(await tokenAdminSnapshot(search));}catch(e){console.error('Token admin:',e.message);res.status(500).json({error:'Не удалось загрузить лимиты.'});}
+});
+adminRouter.post('/api/token-limits/update',async(req,res)=>{
+  const id=String(req.body?.telegramId||''),action=req.body?.action,day=req.body?.dayLimit,month=req.body?.monthLimit;
+  if(!['default','custom','clear'].includes(action)|| (action!=='default'&&!/^\d{1,19}$/.test(id)) || (action!=='clear'&&!validLimits(day,month))) return res.status(400).json({error:'Укажи целые лимиты: 128 ≤ сутки ≤ месяц ≤ 100 млн.'});
+  try {
+    if(action==='default') await pool.query('UPDATE token_policy SET day_limit=$1,month_limit=$2 WHERE id=1',[day,month]);
+    else await tokenTransaction(id,async db=>{
+      if(action==='clear') await db.query('DELETE FROM token_overrides WHERE telegram_id=$1',[id]);
+      else await db.query('INSERT INTO token_overrides(telegram_id,day_limit,month_limit) VALUES($1,$2,$3) ON CONFLICT(telegram_id) DO UPDATE SET day_limit=EXCLUDED.day_limit,month_limit=EXCLUDED.month_limit',[id,day,month]);
+    });
+    res.json({ok:true});
+  }catch(e){console.error('Token policy update:',e.message);res.status(500).json({error:'Не удалось изменить лимит.'});}
+});
+
 app.use("/admin", adminRouter);
+app.get("/admin.html", (req,res)=>{res.set("Cache-Control","no-store");res.redirect(302,"/admin");});
 
 async function recordAdminUsage(kind, response) {
   try {
     const usage = response?.usage;
     const input = Number(usage?.input_tokens);
     const output = Number(usage?.output_tokens);
-    const known = Number.isSafeInteger(input) && input>=0 && Number.isSafeInteger(output) && output>=0;
+    const known = usage?.input_tokens != null && usage?.output_tokens != null && Number.isSafeInteger(input) && input>=0 && Number.isSafeInteger(output) && output>=0;
     await pool.query(`INSERT INTO admin_ai_usage (day,kind,model,requests,input_tokens,output_tokens,missing_usage) VALUES ((NOW() AT TIME ZONE 'UTC')::date,$1,$2,1,$3,$4,$5) ON CONFLICT(day,kind,model) DO UPDATE SET requests=admin_ai_usage.requests+1,input_tokens=admin_ai_usage.input_tokens+EXCLUDED.input_tokens,output_tokens=admin_ai_usage.output_tokens+EXCLUDED.output_tokens,missing_usage=admin_ai_usage.missing_usage+EXCLUDED.missing_usage`,[kind,String(response?.model || MODEL).slice(0,200),known?input:0,known?output:0,known?0:1]);
   } catch (error) {console.error("Admin usage:",error.message);}
 }
@@ -295,6 +350,7 @@ async function findValidLicense(licenseKey, deviceId) {
   const result = await pool.query(
     `SELECT
        l.id,
+       l.telegram_id,
        l.license_key,
        l.plan_code,
        l.starts_at,
@@ -383,6 +439,7 @@ async function findValidLicense(licenseKey, deviceId) {
 
   return {
     valid: true,
+    quotaUserId: String(license.telegram_id),
     license: {
       key: license.license_key,
       planCode: license.plan_code,
@@ -429,6 +486,7 @@ async function requireLicense(req, res, next) {
     }
 
     req.license = result.license;
+    req.quotaUserId = result.quotaUserId;
     next();
   } catch (error) {
     console.error("Ошибка проверки лицензии:", error.message);
@@ -1502,6 +1560,129 @@ async function configureTelegramWebhook() {
 // РЕШЕНИЕ ЗАДАНИЙ
 // ==========================================
 
+// TOKEN CONTROL — UTC calendar quotas, shared across every license of a Telegram account.
+const TOKEN_OUTPUT_MAX = 3000;
+const TOKEN_OUTPUT_MIN = 128;
+const TOKEN_RPM = 5;
+class TokenLimitError extends Error {
+  constructor(message, code, status=429) { super(message); this.code=code; this.status=status; }
+}
+function quotaError(res,error) {
+  if (!(error instanceof TokenLimitError)) return false;
+  res.set('Cache-Control','no-store');
+  if (error.code==='AI_RATE_LIMIT'||error.code==='AI_BUSY') res.set('Retry-After','60');
+  res.status(error.status).json({error:error.message,code:error.code});
+  return true;
+}
+async function tokenTransaction(userId, fn) {
+  const db=await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const user=await db.query('SELECT telegram_id FROM customers WHERE telegram_id=$1 FOR UPDATE',[userId]);
+    if (!user.rowCount) throw new Error('Unknown quota account');
+    const result=await fn(db);
+    await db.query('COMMIT');
+    return result;
+  } catch(e) { try { await db.query('ROLLBACK'); } catch {} throw e; }
+  finally { db.release(); }
+}
+async function tokenUsage(db,userId,anchor=null) {
+  const result=await db.query(`WITH period AS (SELECT COALESCE($2::timestamptz,now()) AT TIME ZONE 'UTC' AS t),
+    usage AS (SELECT COALESCE(SUM(charged) FILTER (WHERE (started_at AT TIME ZONE 'UTC')::date=p.t::date),0) AS day_used,
+      COALESCE(SUM(charged),0) AS month_used FROM token_events e CROSS JOIN period p
+      WHERE e.telegram_id=$1 AND e.started_at >= date_trunc('month',p.t) AT TIME ZONE 'UTC'
+      AND e.started_at < (date_trunc('month',p.t)+interval '1 month') AT TIME ZONE 'UTC')
+    SELECT COALESCE(o.day_limit,c.day_limit) AS day_limit,COALESCE(o.month_limit,c.month_limit) AS month_limit,
+      usage.day_used,usage.month_used, (p.t::date+1)::timestamp AT TIME ZONE 'UTC' AS day_reset,
+      (date_trunc('month',p.t)+interval '1 month') AT TIME ZONE 'UTC' AS month_reset
+      FROM token_policy c CROSS JOIN period p CROSS JOIN usage LEFT JOIN token_overrides o ON o.telegram_id=$1 WHERE c.id=1`,[userId,anchor]);
+  const x=result.rows[0];
+  if (!x) throw new Error('Token policy not initialized');
+  return {dayLimit:Number(x.day_limit),monthLimit:Number(x.month_limit),dayUsed:Number(x.day_used),monthUsed:Number(x.month_used),dayReset:x.day_reset,monthReset:x.month_reset};
+}
+async function beginTokenRequest(userId,kind) {
+  return tokenTransaction(userId,async db=>{
+    // If a process died, keep a reserved generation charge; release only the busy marker.
+    await db.query(`UPDATE token_events SET state='unknown',finished_at=now() WHERE telegram_id=$1 AND state IN ('counting','running') AND started_at<now()-interval '10 minutes'`,[userId]);
+    const r=await db.query(`SELECT COUNT(*) FILTER (WHERE state IN ('counting','running')) AS busy, COUNT(*) FILTER (WHERE started_at>=now()-interval '60 seconds') AS recent FROM token_events WHERE telegram_id=$1 AND (started_at>=now()-interval '60 seconds' OR state IN ('counting','running'))`,[userId]);
+    if(Number(r.rows[0].busy)>0) throw new TokenLimitError('Дождись завершения предыдущего запроса.','AI_BUSY');
+    if(Number(r.rows[0].recent)>=TOKEN_RPM) throw new TokenLimitError('Слишком много запросов. Повтори через минуту.','AI_RATE_LIMIT');
+    const u=await tokenUsage(db,userId);
+    if(u.dayUsed>=u.dayLimit) throw new TokenLimitError('Суточный лимит ИИ исчерпан. Обновится в 00:00 UTC.','AI_DAY_LIMIT');
+    if(u.monthUsed>=u.monthLimit) throw new TokenLimitError('Месячный лимит ИИ исчерпан. Обновится 1-го числа (UTC).','AI_MONTH_LIMIT');
+    const id=crypto.randomUUID();
+    await db.query(`INSERT INTO token_events(id,telegram_id,kind,state) VALUES($1,$2,$3,'counting')`,[id,userId,kind]);
+    return id;
+  });
+}
+function calculateReservation(u,input) {
+  // Allow a small guard for model-side differences; count includes instructions and history.
+  const inputBudget=input+64;
+  const remaining=Math.min(u.dayLimit-u.dayUsed,u.monthLimit-u.monthUsed);
+  const maxOutput=Math.min(TOKEN_OUTPUT_MAX,remaining-inputBudget);
+  if(maxOutput<TOKEN_OUTPUT_MIN) throw new TokenLimitError('Недостаточно токенов для этого запроса. Сократи текст или дождись обновления лимита.','AI_TOKEN_LIMIT');
+  return {maxOutput,reserved:inputBudget+maxOutput};
+}
+async function reserveGeneration(userId,id,input) {
+  return tokenTransaction(userId,async db=>{
+    const r=await db.query(`SELECT started_at FROM token_events WHERE id=$1 AND telegram_id=$2 AND state='counting'`,[id,userId]);
+    if(!r.rowCount) throw new TokenLimitError('Запрос устарел. Повтори попытку.','AI_BUSY');
+    const u=await tokenUsage(db,userId,r.rows[0].started_at);
+    const {maxOutput,reserved}=calculateReservation(u,input);
+    await db.query(`UPDATE token_events SET state='running',charged=$2 WHERE id=$1`,[id,reserved]);
+    return maxOutput;
+  });
+}
+function reportedUsage(response) {
+  const i=response?.usage?.input_tokens,o=response?.usage?.output_tokens;
+  if(!Number.isSafeInteger(i)||i<0||!Number.isSafeInteger(o)||o<0||!Number.isSafeInteger(i+o)) return null;
+  return {input:i,output:o,total:i+o};
+}
+async function settleTokenRequest(userId,id,response=null) {
+  const usage=reportedUsage(response);
+  await tokenTransaction(userId,async db=>{
+    await db.query(`UPDATE token_events SET state=CASE WHEN state='counting' THEN 'rejected' WHEN $3::bigint IS NULL THEN 'unknown' ELSE 'complete' END,
+      charged=CASE WHEN state='running' AND $3::bigint IS NOT NULL THEN $3 ELSE charged END,
+      input_tokens=$4,output_tokens=$5,finished_at=now() WHERE id=$1 AND telegram_id=$2 AND state IN ('counting','running')`,[id,userId,usage?.total??null,usage?.input??null,usage?.output??null]);
+  });
+}
+async function countInputTokens(payload) {
+  // Direct HTTPS endpoint works independently of the installed SDK version.
+  const headers={Authorization:`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'};
+  if(process.env.OPENAI_ORG_ID) headers['OpenAI-Organization']=process.env.OPENAI_ORG_ID;
+  if(process.env.OPENAI_PROJECT_ID) headers['OpenAI-Project']=process.env.OPENAI_PROJECT_ID;
+  const r=await fetch('https://api.openai.com/v1/responses/input_tokens',{
+    method:'POST',headers,
+    body:JSON.stringify(payload),signal:AbortSignal.timeout(25000)
+  });
+  if(!r.ok) throw new Error(`Input token count HTTP ${r.status}`);
+  const data=await r.json();
+  if(!Number.isSafeInteger(data.input_tokens)||data.input_tokens<0) throw new Error('Invalid token count');
+  return data.input_tokens;
+}
+async function controlledResponse(req,kind,payload) {
+  const userId=req.quotaUserId;
+  const id=await beginTokenRequest(userId,kind);
+  let response;
+  try {
+    let input;
+    try { input=await countInputTokens(payload); }
+    catch(e) { console.error('Token count:',e.message); throw new TokenLimitError('Подсчёт токенов временно недоступен. Повтори позже.','AI_COUNT_UNAVAILABLE',503); }
+    const maxOutput=await reserveGeneration(userId,id,input);
+    response=await client.responses.create({...payload,max_output_tokens:maxOutput},{maxRetries:0,timeout:90000});
+  } finally {
+    // A failed/ambiguous generation keeps its reservation, avoiding free retries.
+    await settleTokenRequest(userId,id,response);
+  }
+  await recordAdminUsage(kind,response);
+  return response;
+}
+app.get('/license/usage',requireLicense,async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try { res.json(await tokenUsage(pool,req.quotaUserId)); }
+  catch(e) {console.error('Token usage:',e.message);res.status(503).json({error:'Не удалось получить лимиты ИИ.'});}
+});
+
 app.post("/solve", requireLicense, async (req, res) => {
   try {
     const task = String(req.body?.task || "").trim();
@@ -1603,13 +1784,12 @@ ${subject}
 }
 `;
 
-    const response = await client.responses.create({
+    const response = await controlledResponse(req,"solve",{
       model: MODEL,
       instructions,
       input: task
     });
 
-    await recordAdminUsage("solve", response);
     const output = response.output_text || "";
 
     let parsed;
@@ -1635,6 +1815,7 @@ ${subject}
     });
 
   } catch (error) {
+    if (quotaError(res,error)) return;
     console.error("Ошибка /solve:", error.message);
 
     return res.status(500).json({
@@ -1714,7 +1895,7 @@ ${styleInstructions}
 Не утверждай, что выполнил действие, если не выполнял.
 `;
 
-    const response = await client.responses.create({
+    const response = await controlledResponse(req,"chat",{
       model: MODEL,
       instructions,
       input: [
@@ -1726,7 +1907,6 @@ ${styleInstructions}
       ]
     });
 
-    await recordAdminUsage("chat", response);
     return res.json({
       answer: String(
         response.output_text || "Не удалось сформировать ответ."
@@ -1734,6 +1914,7 @@ ${styleInstructions}
     });
 
   } catch (error) {
+    if (quotaError(res,error)) return;
     console.error("Ошибка /chat:", error.message);
 
     return res.status(500).json({

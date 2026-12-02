@@ -7,7 +7,12 @@
 <div class="kpis" id="kpis"></div><section class="panel"><h2>Платежи за 14 дней</h2><small>Telegram Stars (XTR) · даты UTC · без тестовых покупок</small><div class="barplot" id="plot"></div></section>
 <nav class="tabs" aria-label="Разделы" id="tabs"><button data-tab="users" aria-selected="true">Пользователи</button><button data-tab="orders" aria-selected="false">Покупки</button><button data-tab="licenses" aria-selected="false">Лицензии</button><button data-tab="usage" aria-selected="false">ИИ и токены</button></nav>
 <section class="panel"><div class="tools"><div><h2 id="sectionTitle">Пользователи</h2><small id="sectionHint">Последние 100 записей</small></div><input id="search" type="search" placeholder="Поиск по списку" aria-label="Поиск по списку"></div><div class="tablewrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div></section>
-<footer>Stars — сумма оплаченных заказов, не сумма вывода в рублях. История запросов и токенов учитывается только после установки обновления. Для безопасности не передавай пароль третьим лицам; закрывай приватную вкладку после работы.</footer></main>
+<section class="panel" id="tokenPanel"><h2>Лимиты ИИ · Token Control</h2><p class="muted" id="quotaStatus">Загрузка…</p><p class="muted">Общие лимиты на Telegram-аккаунт, независимо от количества лицензий и устройств. Сутки и месяц по UTC. Расход включает вход, выход и резерв неподтверждённых запросов.</p>
+<div class="tools"><label>Сутки <input type="number" id="dayLimit" min="128" max="100000000" value="20000"></label><label>Месяц <input type="number" id="monthLimit" min="128" max="100000000" value="300000"></label><button class="primary" id="saveDefaults">Сохранить общие лимиты</button></div>
+<div class="tools"><label>Telegram ID <input id="quotaId" inputmode="numeric" placeholder="ID аккаунта" maxlength="19"></label><button id="findQuota">Найти</button><button id="allQuota">Последние 100</button></div>
+<div class="tablewrap"><table><thead><tr><th>Telegram ID</th><th>Имя</th><th>Сутки</th><th>Месяц</th><th>Резерв без подтверждения</th><th>Тип лимита</th><th>Действия</th></tr></thead><tbody id="quotaRows"></tbody></table></div>
+<div class="tools"><label>Индивидуально: сутки <input id="userDay" type="number" min="128" max="100000000" value="20000"></label><label>Месяц <input id="userMonth" type="number" min="128" max="100000000" value="300000"></label><button id="saveCustom">Назначить выбранному ID</button><button id="clearCustom">Вернуть общие лимиты</button></div>
+<small>Повышение лимита даёт дополнительные токены без удаления истории. Изменения действуют на следующие запросы. Учёт начат с установки Token Control.</small></section><footer>Stars — сумма оплаченных заказов, не сумма вывода в рублях. История запросов и токенов учитывается только после установки обновления. Для безопасности не передавай пароль третьим лицам; закрывай приватную вкладку после работы.</footer></main>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);let state=null,tab='users',busy=false;
@@ -22,4 +27,19 @@ function renderTable(){if(!state)return;const cfg=configs[tab];$('sectionTitle')
 async function refresh(){if(busy)return;busy=true;$('refresh').disabled=true;try{state=await api('/admin/api/overview');draw();status('Подключено · обновлено '+date(state.generatedAt));}catch(e){status(e.message,true);}finally{busy=false;$('refresh').disabled=false;}}
 async function changeLicense(id,action,label){if(busy||!confirm(label+' — лицензия №'+id+'?'))return;busy=true;try{await api('/admin/api/licenses/'+encodeURIComponent(id),{action});busy=false;await refresh();}catch(e){status(e.message,true);}finally{busy=false;}}
 $('tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;tab=b.dataset.tab;for(const btn of $('tabs').querySelectorAll('button'))btn.setAttribute('aria-selected',String(btn===b));$('search').value='';renderTable();});$('search').addEventListener('input',renderTable);$('refresh').addEventListener('click',refresh);refresh();
+
+let quotaBusy=false, quotaFilter='';
+function quotaMessage(msg){$('quotaStatus').textContent=msg;}
+async function loadQuotas(filter=quotaFilter){
+  if(quotaBusy)return;quotaBusy=true;
+  try{const q=await api('/admin/api/token-limits',{telegramId:filter});quotaFilter=filter;
+    $('dayLimit').value=q.policy.day_limit;$('monthLimit').value=q.policy.month_limit;
+    $('quotaRows').replaceChildren();
+    for(const r of q.users){const tr=el('tr');for(const v of [r.telegram_id,r.first_name||r.username||'—',fmt(r.day_used)+' / '+fmt(r.day_limit),fmt(r.month_used)+' / '+fmt(r.month_limit),fmt(r.unknown),r.custom?'Индивидуальный':'Общий'])tr.append(el('td',v));
+      const td=el('td'),b=el('button','Выбрать');b.addEventListener('click',()=>{$('quotaId').value=r.telegram_id;$('userDay').value=r.day_limit;$('userMonth').value=r.month_limit;quotaMessage('Выбран аккаунт '+r.telegram_id);});td.append(b);tr.append(td);$('quotaRows').append(tr);}
+    quotaMessage('За месяц учтено '+fmt(q.totals.charged_month)+' токенов · аккаунтов '+fmt(q.totals.accounts_month)+' · резерв без подтверждения '+fmt(q.totals.unknown_month)+(q.users.length?'':' · Пользователи не найдены'));
+  }catch(e){quotaMessage(e.message);}finally{quotaBusy=false;}
+}
+async function saveQuota(action){if(quotaBusy)return;const id=$('quotaId').value.trim();const custom=action!=='default';const day=Number($(custom?'userDay':'dayLimit').value),month=Number($(custom?'userMonth':'monthLimit').value);if(custom&&!/^\d{1,19}$/.test(id)){quotaMessage('Укажи Telegram ID.');return;}if(action!=='clear'&&(!Number.isSafeInteger(day)||!Number.isSafeInteger(month)||day<128||month<day||month>100000000)){quotaMessage('Укажи целые лимиты: 128 ≤ сутки ≤ месяц ≤ 100 млн.');return;}if(!confirm(action==='default'?'Изменить общие лимиты?':'Изменить лимиты аккаунта '+id+'?'))return;quotaBusy=true;try{await api('/admin/api/token-limits/update',{action,telegramId:id,dayLimit:day,monthLimit:month});quotaBusy=false;await loadQuotas();}catch(e){quotaMessage(e.message);}finally{quotaBusy=false;}}
+$('saveDefaults').addEventListener('click',()=>saveQuota('default'));$('saveCustom').addEventListener('click',()=>saveQuota('custom'));$('clearCustom').addEventListener('click',()=>saveQuota('clear'));$('findQuota').addEventListener('click',()=>loadQuotas($('quotaId').value.trim()));$('allQuota').addEventListener('click',()=>loadQuotas(''));$('refresh').addEventListener('click',()=>loadQuotas());loadQuotas();
 </script></body></html>
