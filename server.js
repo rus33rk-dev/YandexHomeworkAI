@@ -231,6 +231,13 @@ app.use((req,res,next)=>{
   aiIngress++;let done=false;const release=()=>{if(!done){done=true;aiIngress--;}};res.once('finish',release);res.once('close',release);
   return aiJson(req,res,error=>{if(error){res.status(error.status===413?413:400).json({error:'Некорректный или слишком большой запрос.',code:'AI_BAD_REQUEST'});}else next();});
 });
+const cashJson = express.json({limit:'32kb'});
+app.use((req,res,next)=>{
+ if(req.method!=='POST'||!(/^\/purchase(?:\/|$)|^\/cashera\/webhook\/?$/i.test(req.path)))return next();
+ if(req.path.toLowerCase().startsWith('/cashera/')&&(!cashConfigured()||!cashEqual(req.get('X-Api-Key'),CASH_API_KEY)||!cashEqual(req.get('X-Secret'),CASH_SECRET)))return res.sendStatus(cashConfigured()?403:503);
+ if(req.path.toLowerCase().startsWith('/purchase')&&(req.get('Origin')!==CASH_ORIGIN||req.get('X-YHAI-Purchase')!=='1'))return res.sendStatus(403);
+ return cashJson(req,res,error=>error?res.sendStatus(error.status===413?413:400):next());
+});
 app.use(express.json({ limit: "2mb" }));
 
 // ==========================================
@@ -267,13 +274,13 @@ adminRouter.post("/api/overview", async (req, res) => {
       pool.query(`SELECT
         (SELECT COUNT(*) FROM customers) AS customers,
         (SELECT COUNT(*) FROM customers WHERE created_at >= NOW() - interval '30 days') AS new_customers,
-        (SELECT COUNT(*) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid') AS paid_orders,
-        (SELECT COUNT(*) FROM licenses l JOIN orders o ON o.id=l.order_id WHERE o.payment_provider='telegram_stars' AND o.payment_status='paid' AND l.status='active' AND l.expires_at>NOW() AND l.starts_at<=NOW()) AS active_licenses,
+        (SELECT COUNT(*) FROM orders WHERE payment_provider IN ('telegram_stars','cashera') AND payment_status='paid') AS paid_orders,
+        (SELECT COUNT(*) FROM licenses l JOIN orders o ON o.id=l.order_id WHERE o.payment_provider IN ('telegram_stars','cashera') AND o.payment_status='paid' AND l.status='active' AND l.expires_at>NOW() AND l.starts_at<=NOW()) AS active_licenses,
         (SELECT COALESCE(SUM(amount),0) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR') AS stars_total,
         (SELECT COALESCE(SUM(amount),0) FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR' AND paid_at>=NOW()-interval '30 days') AS stars_30d`),
       pool.query(`SELECT to_char(d.day,'YYYY-MM-DD') AS day, COALESCE(SUM(o.amount),0) AS stars, COUNT(o.id) AS orders FROM generate_series((NOW() AT TIME ZONE 'UTC')::date-13,(NOW() AT TIME ZONE 'UTC')::date,interval '1 day') AS d(day) LEFT JOIN orders o ON (o.paid_at AT TIME ZONE 'UTC')::date=d.day::date AND o.payment_provider='telegram_stars' AND o.payment_status='paid' AND o.currency='XTR' GROUP BY d.day ORDER BY d.day`),
       pool.query(`SELECT kind,model, SUM(requests)::text AS requests, SUM(input_tokens)::text AS input_tokens, SUM(output_tokens)::text AS output_tokens, SUM(missing_usage)::text AS missing_usage FROM admin_ai_usage WHERE day >= (NOW() AT TIME ZONE 'UTC')::date-29 GROUP BY kind,model ORDER BY kind,model`),
-      pool.query(`SELECT c.telegram_id::text,c.username,c.first_name,c.created_at, (SELECT COUNT(*) FROM orders o WHERE o.telegram_id=c.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid') AS paid_orders, (SELECT used FROM trial_access t WHERE t.telegram_id=c.telegram_id) AS trial_used FROM customers c ORDER BY c.created_at DESC LIMIT 100`),
+      pool.query(`SELECT c.telegram_id::text,c.username,c.first_name,c.created_at, (SELECT COUNT(*) FROM orders o WHERE o.telegram_id=c.telegram_id AND o.payment_provider IN ('telegram_stars','cashera') AND o.payment_status='paid') AS paid_orders, (SELECT used FROM trial_access t WHERE t.telegram_id=c.telegram_id) AS trial_used FROM customers c ORDER BY c.created_at DESC LIMIT 100`),
       pool.query(`SELECT id::text,telegram_id::text,product_code,amount,currency,payment_provider,payment_status,created_at,paid_at FROM orders ORDER BY id DESC LIMIT 100`),
       pool.query(`SELECT l.id::text,l.telegram_id::text,l.plan_code,l.starts_at,l.expires_at,l.status,RIGHT(l.license_key,4) AS key_suffix,cardinality(ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(l.device_ids,ARRAY[]::text[]) || ARRAY[l.device_id]) AS x WHERE x IS NOT NULL AND x<>'')) AS devices,o.payment_provider,o.payment_status FROM licenses l LEFT JOIN orders o ON o.id=l.order_id ORDER BY l.id DESC LIMIT 100`)
     ]);
@@ -288,7 +295,7 @@ adminRouter.post("/api/licenses/:id", async (req,res) => {
   const updates = {disable:"status='disabled'",enable:"status='active'",reset:"device_ids=ARRAY[]::text[],device_id=NULL"};
   const restrictions = {disable:" AND l.status='active'",enable:" AND l.status='disabled' AND l.expires_at>NOW() AND l.starts_at<=NOW()",reset:" AND l.status IN ('active','disabled') AND l.expires_at>NOW()"};
   try {
-    const result = await pool.query(`UPDATE licenses l SET ${updates[action]} FROM orders o WHERE l.id=$1 AND o.id=l.order_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid' ${restrictions[action]} RETURNING l.id`,[id]);
+    const result = await pool.query(`UPDATE licenses l SET ${updates[action]} FROM orders o WHERE l.id=$1 AND o.id=l.order_id AND o.payment_provider IN ('telegram_stars','cashera') AND o.payment_status='paid' ${restrictions[action]} RETURNING l.id`,[id]);
     if (!result.rowCount) return res.status(409).json({error:"Действие недоступно для этой лицензии."});
     console.log(`Admin license action ${action}, id=${id}`);
     res.json({ok:true});
@@ -344,7 +351,7 @@ adminRouter.post('/api/cost-control',async(req,res)=>{
       pool.query(`SELECT to_char(cost_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,SUM(cost_micro) AS cost FROM token_events WHERE cost_at>=(date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')-interval '13 days' GROUP BY 1 ORDER BY 1`),
       pool.query(`SELECT cost_model,COUNT(*) AS requests,SUM(cost_micro) AS cost,SUM(cost_micro) FILTER(WHERE state='complete') AS reported FROM token_events WHERE cost_at>=now()-interval '30 days' GROUP BY 1 ORDER BY cost DESC`),
       pool.query(`SELECT e.telegram_id::text,c.first_name,SUM(e.cost_micro) AS cost,SUM(e.cost_micro) FILTER(WHERE e.cost_model='gpt-6.2-astra') AS deep FROM token_events e JOIN customers c ON c.telegram_id=e.telegram_id WHERE e.cost_at>=now()-interval '30 days' GROUP BY e.telegram_id,c.first_name ORDER BY cost DESC LIMIT 100`),
-      pool.query(`SELECT COUNT(*) AS issued,COUNT(*) FILTER(WHERE device_id IS NOT NULL) AS activated,COUNT(*) FILTER(WHERE used>0) AS tried,COUNT(*) FILTER(WHERE used=3) AS exhausted,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM orders o WHERE o.telegram_id=t.telegram_id AND o.payment_provider='telegram_stars' AND o.payment_status='paid' AND o.paid_at>=t.created_at)) AS purchased FROM trial_access t`),
+      pool.query(`SELECT COUNT(*) AS issued,COUNT(*) FILTER(WHERE device_id IS NOT NULL) AS activated,COUNT(*) FILTER(WHERE used>0) AS tried,COUNT(*) FILTER(WHERE used=3) AS exhausted,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM orders o WHERE o.telegram_id=t.telegram_id AND o.payment_provider IN ('telegram_stars','cashera') AND o.payment_status='paid' AND o.paid_at>=t.created_at)) AS purchased FROM trial_access t`),
       pool.query(`SELECT product_code,COUNT(*) AS orders,SUM(amount) AS stars FROM orders WHERE payment_provider='telegram_stars' AND payment_status='paid' AND currency='XTR' GROUP BY product_code ORDER BY stars DESC`)
     ]);
     res.json({policy:policy.rows[0],totals:totals.rows[0],daily:daily.rows,models:models.rows,accounts:accounts.rows,funnel:funnel.rows[0],plans:plans.rows,load:loadSnapshot(),loadHistory});
@@ -357,6 +364,156 @@ adminRouter.post('/api/cost-control/update',async(req,res)=>{
     await loadCostPolicy();res.json({ok:true});
   }catch(e){console.error('Cost policy:',e.message);res.status(503).json({error:'Не удалось применить настройки.'});}
 });
+// CASHERA PAYMENT 1.0 — separate website checkout; Telegram shop remains Stars-only.
+const CASH_API_KEY = process.env.CASHERA_API_KEY || '';
+const CASH_SECRET = process.env.CASHERA_API_SECRET || '';
+const CASH_ENABLED = process.env.CASHERA_ENABLED === 'true';
+const CASH_TEST_ONLY = process.env.CASHERA_TEST_ONLY !== 'false';
+const CASH_TERMS = String(process.env.CASHERA_TERMS_VERSION || '').slice(0,100);
+const CASH_BASE = 'https://api.cashera.cash/api/v1/integration/transactions';
+const CASH_ORIGIN = new URL(PUBLIC_URL).origin;
+let cashReady = false;
+const cashConfigured = () => CASH_API_KEY.length >= 16 && CASH_SECRET.length >= 16;
+const cashLoginReady = () => cashReady && cashConfigured() && Boolean(TELEGRAM_TOKEN && TELEGRAM_SECRET);
+const cashCanBuy = uid => cashLoginReady() && CASH_ENABLED && Boolean(CASH_TERMS) && (!CASH_TEST_ONLY || Boolean(ADMIN_TELEGRAM_ID && String(uid) === String(ADMIN_TELEGRAM_ID)));
+const cashHash = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const cashEqual = (a,b) => typeof a === 'string' && typeof b === 'string' && crypto.timingSafeEqual(Buffer.from(cashHash(a),'hex'),Buffer.from(cashHash(b),'hex'));
+const cashRandom = () => crypto.randomBytes(32).toString('hex');
+const cashCodeHash = (challenge,code) => crypto.createHmac('sha256',CASH_SECRET).update(challenge+':'+code).digest('hex');
+const cashUuid = s => typeof s === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
+const cashExternal = s => typeof s === 'string' && /^yhai-cash-[a-f0-9]{32}$/.test(s);
+const cashMethods = ['sbp','card'];
+const cashStates = ['pending','paid','canceled','failed','expired','refunded','chargeback'];
+const cashTerminal = ['refunded','chargeback'];
+function cashError(status,message){return Object.assign(new Error(message),{cashStatus:status});}
+function cashFail(res,e){if(!res.headersSent)res.status(e.cashStatus||503).json({error:e.cashStatus?e.message:'Сервис оплаты временно недоступен. Проверь историю заказов позже.'});if(!e.cashStatus)console.error('Cashera: internal error');}
+async function cashTx(fn){const db=await pool.connect();try{await db.query('BEGIN');const value=await fn(db);await db.query('COMMIT');return value;}catch(e){try{await db.query('ROLLBACK');}catch{}throw e;}finally{db.release();}}
+async function initCashera(){
+ await pool.query(`CREATE TABLE IF NOT EXISTS cash_web_sessions (
+  token_hash TEXT PRIMARY KEY, challenge TEXT UNIQUE NOT NULL, telegram_id BIGINT REFERENCES customers(telegram_id),
+  code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0, verified_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS cash_session_expiry ON cash_web_sessions(expires_at);
+ CREATE TABLE IF NOT EXISTS cashera_payments (
+  order_id BIGINT PRIMARY KEY REFERENCES orders(id), external_id TEXT UNIQUE NOT NULL,
+  provider_uuid UUID UNIQUE, request_id UUID UNIQUE NOT NULL, method TEXT NOT NULL CHECK(method IN ('sbp','card')),
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0), payload JSONB NOT NULL,
+  payment_url TEXT, gross_minor INTEGER, net_minor INTEGER, fee_minor INTEGER,
+  provider_paid_at TIMESTAMPTZ, last_check_at TIMESTAMPTZ, terms_version TEXT NOT NULL,
+  accepted_at TIMESTAMPTZ NOT NULL DEFAULT now(), receipt_marked_at TIMESTAMPTZ, refund_receipt_marked_at TIMESTAMPTZ
+ );
+ DELETE FROM cash_web_sessions WHERE expires_at<=now();`);
+ cashReady=true;
+}
+function cashSafeUrl(s){if(typeof s!=='string'||s.length>2048)return null;try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')?u.href:null;}catch{return null;}}
+async function cashApi(suffix='',payload){
+ if(!cashConfigured())throw cashError(503,'Платёжная интеграция не настроена.');
+ let r;try{r=await fetch(CASH_BASE+suffix,{method:payload===undefined?'GET':'POST',headers:{'X-Api-Key':CASH_API_KEY,'Accept':'application/json','Content-Type':'application/json'},...(payload===undefined?{}:{body:JSON.stringify(payload)}),redirect:'error',signal:AbortSignal.timeout(10000)});}catch{throw cashError(503,'Связь с Cashera прервана. Повтори проверку этого же заказа.');}
+ if(r.status===404&&payload===undefined)return null;
+ if(!r.ok){console.warn('Cashera HTTP status',r.status);throw cashError(503,'Cashera не подтвердила запрос. Новый заказ не создавай, повтори проверку.');}
+ try{return await r.json();}catch{throw cashError(503,'Не удалось прочитать ответ Cashera.');}
+}
+// All amounts verified against our immutable order; provider responses must use minor units.
+function cashValidate(order,t){
+ if(!t||!cashUuid(t.uuid)||t.external_id!==order.external_id||t.type!=='deposit'||t.currency!=='RUB'||t.amount!==Number(order.amount_minor)||Number(order.amount)*100!==Number(order.amount_minor)||t.payment_method!==order.method||!cashStates.includes(t.status)||(order.provider_uuid&&String(order.provider_uuid).toLowerCase()!==t.uuid.toLowerCase()))throw cashError(409,'Данные платежа не совпали с заказом. Обратись в поддержку.');
+ if(t.status==='paid'){
+  const {gross_amount:g,net_amount:n,fee_amount:f}=t;
+  if(![g,n,f].every(Number.isSafeInteger)||g!==Number(order.amount_minor)||n<0||f<0||n+f!==g||!t.paid_at||!Number.isFinite(Date.parse(t.paid_at)))throw cashError(409,'Сумма, комиссия или дата оплаты не подтверждены. Обратись в поддержку.');
+ }
+ return t;
+}
+function cashTransition(old,incoming){if(cashTerminal.includes(old))return old;if(old==='paid'&&!cashTerminal.includes(incoming))return old;if(['canceled','failed','expired'].includes(old)&&incoming==='pending')return old;return incoming;}
+const CASH_SELECT=`SELECT o.id::text,o.telegram_id::text,o.product_code,o.amount,o.currency,o.payment_status,o.created_at,o.paid_at,c.* FROM orders o JOIN cashera_payments c ON c.order_id=o.id WHERE o.payment_provider='cashera' AND o.currency='RUB'`;
+async function cashApply(external,t){
+ return cashTx(async db=>{
+  const order=(await db.query(CASH_SELECT+' AND c.external_id=$1 FOR UPDATE OF o,c',[external])).rows[0];
+  if(!order)throw cashError(404,'Заказ не найден.');
+  cashValidate(order,t);
+  const status=cashTransition(order.payment_status,t.status);
+  if(status==='paid'&&order.payment_status!=='paid'){
+   const plan=PLANS[order.product_code];if(!plan||!Number.isInteger(plan.months))throw Error('Missing order plan');
+   await db.query(`INSERT INTO licenses(license_key,telegram_id,order_id,plan_code,starts_at,expires_at,status) VALUES($1,$2,$3,$4,now(),now()+make_interval(months=>$5),'active') ON CONFLICT(order_id) DO NOTHING`,[generateLicenseKey(),order.telegram_id,order.id,order.product_code,plan.months]);
+   await db.query(`UPDATE orders SET payment_status='paid',paid_at=$2::timestamptz WHERE id=$1`,[order.id,t.paid_at]);
+   await db.query(`UPDATE cashera_payments SET gross_minor=$2,net_minor=$3,fee_minor=$4,provider_paid_at=$5 WHERE order_id=$1`,[order.id,t.gross_amount,t.net_amount,t.fee_amount,t.paid_at]);
+  }else if(cashTerminal.includes(status)){
+   // A refund/chargeback received before paid must still prevent future access.
+   await db.query('UPDATE orders SET payment_status=$2 WHERE id=$1',[order.id,status]);
+   await db.query("UPDATE licenses SET status='disabled' WHERE order_id=$1",[order.id]);
+  }else if(status!=='paid')await db.query('UPDATE orders SET payment_status=$2 WHERE id=$1',[order.id,status]);
+  const url=status==='pending'?cashSafeUrl(t.payment_url):null;
+  await db.query(`UPDATE cashera_payments SET provider_uuid=$2::uuid,payment_url=CASE WHEN $3='pending' THEN COALESCE($4,payment_url) ELSE NULL END,last_check_at=now() WHERE order_id=$1`,[order.id,t.uuid,status,url]);
+  return {id:order.id,status,paymentUrl:status==='pending'?(url||cashSafeUrl(order.payment_url)):null};
+ });
+}
+async function cashLookup(order){const t=await cashApi(order.provider_uuid?'/'+encodeURIComponent(order.provider_uuid):'/by-external-id/'+encodeURIComponent(order.external_id));if(!t)return null;return cashApply(order.external_id,t);}
+// Rate limits are bounded in memory and backed by SQL per-account order limits.
+const cashRates=new Map();let cashRateSweep=0;
+function cashRate(key,max,windowMs){const now=Date.now();if(now>cashRateSweep){for(const [k,v] of cashRates)if(v.until<=now)cashRates.delete(k);cashRateSweep=now+60000;}let e=cashRates.get(key);if(!e||e.until<=now){if(cashRates.size>=4096&&!cashRates.has(key))throw cashError(429,'Слишком много запросов. Повтори позже.');e={count:0,until:now+windowMs};cashRates.set(key,e);}if(++e.count>max)throw cashError(429,'Слишком много запросов. Повтори позже.');}
+function cashCookie(req){const m=/(?:^|;\s*)__Secure-yhai_cash=([a-f0-9]{64})(?:;|$)/.exec(req.get('Cookie')||'');return m?cashHash(m[1]):null;}
+function cashSetCookie(res,raw,maxAge){res.cookie('__Secure-yhai_cash',raw,{httpOnly:true,secure:true,sameSite:'strict',path:'/purchase',maxAge});}
+async function cashSession(req){const h=cashCookie(req);if(!h)return null;return (await pool.query('SELECT * FROM cash_web_sessions WHERE token_hash=$1 AND verified_at IS NOT NULL AND expires_at>now()',[h])).rows[0]||null;}
+async function cashUser(req){if(!cashLoginReady())throw cashError(503,'Вход в магазин ещё не настроен.');const s=await cashSession(req);if(!s)throw cashError(401,'Войди через Telegram заново.');return String(s.telegram_id);}
+async function cashSendLogin(chatId,user,challenge){
+ if(!cashLoginReady()||String(chatId)!==String(user.id))return;
+ cashRate('otp-user:'+user.id,8,600000);
+ const code=String(crypto.randomInt(10000000,100000000));
+ const r=await pool.query(`UPDATE cash_web_sessions SET telegram_id=$2,code_hash=$3 WHERE challenge=$1 AND verified_at IS NULL AND code_hash IS NULL AND expires_at>now() RETURNING challenge`,[challenge,String(user.id),cashCodeHash(challenge,code)]);
+ if(!r.rowCount){await telegramRequest('sendMessage',{chat_id:chatId,text:'Этот запрос входа уже использован или истёк. Создай новый запрос на сайте.'});return;}
+ await telegramRequest('sendMessage',{chat_id:chatId,text:`Код входа в Homework AI: ${code}\n\nДействует до 10 минут. Вводи только на самостоятельно открытом сайте Homework AI. Никому не пересылай, даже поддержке. Если не запрашивал вход — проигнорируй.`});
+}
+async function cashReserveOrder(uid,plan,method,requestId){
+ return cashTx(async db=>{
+  await db.query('SELECT telegram_id FROM customers WHERE telegram_id=$1 FOR UPDATE',[uid]);
+  const exact=(await db.query(CASH_SELECT+' AND c.request_id=$1::uuid AND o.telegram_id=$2',[requestId,uid])).rows[0];
+  if(exact){if(exact.product_code!==plan.code||exact.method!==method)throw cashError(409,'Параметры существующего заказа изменились.');return exact;}
+  const active=(await db.query(CASH_SELECT+" AND o.telegram_id=$1 AND o.payment_status='pending' ORDER BY o.id DESC LIMIT 1",[uid])).rows[0];
+  if(active){if(active.product_code!==plan.code||active.method!==method)throw cashError(409,'У тебя есть неоплаченный заказ. Проверь его статус или заверши оплату.');return active;}
+  const count=await db.query("SELECT count(*) AS n FROM orders WHERE telegram_id=$1 AND payment_provider='cashera' AND created_at>=now()-interval '24 hours'",[uid]);
+  if(Number(count.rows[0].n)>=10)throw cashError(429,'Достигнут лимит новых заказов за сутки.');
+  const order=(await db.query("INSERT INTO orders(telegram_id,product_code,amount,currency,payment_provider,payment_status) VALUES($1,$2,$3,'RUB','cashera','pending') RETURNING id::text",[uid,plan.code,plan.rubles])).rows[0];
+  const external='yhai-cash-'+crypto.randomBytes(16).toString('hex');
+  const payload={amount:plan.rubles*100,currency:'RUB',payment_method:method,external_id:external,description:'Homework AI Premium — '+plan.title,callback_url:CASH_ORIGIN+'/cashera/webhook',success_url:CASH_ORIGIN+'/purchase?returned=1',fail_url:CASH_ORIGIN+'/purchase?returned=1'};
+  await db.query(`INSERT INTO cashera_payments(order_id,external_id,request_id,method,amount_minor,payload,terms_version) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)`,[order.id,external,requestId,method,payload.amount,JSON.stringify(payload),CASH_TERMS]);
+  return {...order,external_id:external,method,product_code:plan.code,amount:plan.rubles,amount_minor:payload.amount,payload,payment_status:'pending'};
+ });
+}
+async function cashCreate(uid,plan,method,requestId){const order=await cashReserveOrder(uid,plan,method,requestId);if(order.payment_status!=='pending')return {id:order.id,status:order.payment_status};if(order.provider_uuid){const result=await cashLookup(order);if(result)return result;throw cashError(503,'Существующий заказ пока не найден у провайдера. Обратись в поддержку.');}const t=await cashApi('',order.payload);return cashApply(order.external_id,t);}
+async function cashHistory(uid){return (await pool.query(`SELECT o.id::text,o.product_code,o.amount,o.payment_status,o.created_at,o.paid_at,c.method,c.payment_url,c.receipt_marked_at,c.refund_receipt_marked_at,CASE WHEN o.payment_status='paid' AND l.status='active' AND l.expires_at>now() THEN l.license_key ELSE NULL END AS license_key,l.expires_at FROM orders o JOIN cashera_payments c ON c.order_id=o.id LEFT JOIN licenses l ON l.order_id=o.id WHERE o.telegram_id=$1 AND o.payment_provider='cashera' ORDER BY o.id DESC LIMIT 50`,[uid])).rows.map(r=>({...r,payment_url:r.payment_status==='pending'?cashSafeUrl(r.payment_url):null}));}
+async function cashSync(order){if(!order)throw cashError(404,'Заказ не найден.');const result=await cashLookup(order);if(!result)throw cashError(409,'Cashera ещё не нашла заказ. Если деньги списаны, обратись в поддержку. Если нет — повтори создание с тем же тарифом и способом.');return result;}
+function cashPageHeaders(res){res.set({'Cache-Control':'no-store, private','Pragma':'no-cache','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'origin','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});}
+const cashRouter=express.Router();let cashBrowserActive=0,cashWebhookActive=0;
+cashRouter.use((req,res,next)=>{cashPageHeaders(res);if(req.method==='GET'||req.method==='HEAD')return next();if(req.method!=='POST'||req.get('Origin')!==CASH_ORIGIN||req.get('X-YHAI-Purchase')!=='1'||!req.is('application/json'))return res.sendStatus(403);if(cashBrowserActive>=6)return res.status(503).json({error:'Магазин занят. Повтори позже.'});cashBrowserActive++;let done=false;const release=()=>{if(!done){done=true;cashBrowserActive--;}};res.once('finish',release);res.once('close',release);next();});
+cashRouter.get('/',(req,res)=>res.sendFile(path.join(__dirname,'public','purchase.html')));
+cashRouter.get('/script.js',(req,res)=>res.sendFile(path.join(__dirname,'public','purchase.js')));
+const cashRoute=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){cashFail(res,e);}};
+cashRouter.post('/api/state',cashRoute(async(req,res)=>{cashRate('state-global',180,60000);const s=cashLoginReady()?await cashSession(req):null;const h=cashCookie(req);const pending=!s&&h&&cashLoginReady()?(await pool.query('SELECT challenge FROM cash_web_sessions WHERE token_hash=$1 AND verified_at IS NULL AND expires_at>now()',[h])).rows[0]:null;res.json({configured:cashLoginReady(),enabled:CASH_ENABLED,testOnly:CASH_TEST_ONLY,canBuy:!!s&&cashCanBuy(s.telegram_id),termsVersion:CASH_TERMS,signedIn:!!s,loginUrl:pending?'https://t.me/serversaiaiabot?start=web_'+pending.challenge:null,plans:Object.values(PLANS).map(p=>({code:p.code,title:p.title,price:p.rubles})),orders:s?await cashHistory(String(s.telegram_id)):[]});}));
+cashRouter.post('/api/login/start',cashRoute(async(req,res)=>{if(!cashLoginReady())throw cashError(503,'Вход ещё не настроен.');cashRate('login-global',30,60000);const previous=cashCookie(req);if(previous)cashRate('login-cookie:'+previous,3,60000);const raw=cashRandom(),challenge=crypto.randomBytes(16).toString('hex');await cashTx(async db=>{await db.query('DELETE FROM cash_web_sessions WHERE expires_at<=now() OR token_hash=$1',[previous]);await db.query("INSERT INTO cash_web_sessions(token_hash,challenge,expires_at) VALUES($1,$2,now()+interval '10 minutes')",[cashHash(raw),challenge]);});cashSetCookie(res,raw,600000);res.json({telegramUrl:'https://t.me/serversaiaiabot?start=web_'+challenge});}));
+cashRouter.post('/api/login/verify',cashRoute(async(req,res)=>{if(!cashLoginReady())throw cashError(503,'Вход ещё не настроен.');const h=cashCookie(req),code=req.body?.code;if(!h||typeof code!=='string'||!/^\d{8}$/.test(code))throw cashError(400,'Введи восьмизначный код из бота.');cashRate('verify:'+h,6,600000);const raw=cashRandom();const verified=await cashTx(async db=>{const s=(await db.query('SELECT * FROM cash_web_sessions WHERE token_hash=$1 AND verified_at IS NULL AND expires_at>now() FOR UPDATE',[h])).rows[0];if(!s||s.attempts>=5)return false;await db.query('UPDATE cash_web_sessions SET attempts=attempts+1 WHERE token_hash=$1',[h]);if(!s.telegram_id||!s.code_hash||!cashEqual(s.code_hash,cashCodeHash(s.challenge,code)))return false;await db.query("UPDATE cash_web_sessions SET token_hash=$2,code_hash=NULL,verified_at=now(),expires_at=now()+interval '1 day' WHERE token_hash=$1",[h,cashHash(raw)]);return true;});if(!verified)throw cashError(401,'Неверный или истёкший код. После пяти попыток запроси новый.');cashSetCookie(res,raw,86400000);res.json({ok:true});}));
+cashRouter.post('/api/logout',cashRoute(async(req,res)=>{const h=cashCookie(req);if(h&&cashReady)await pool.query('DELETE FROM cash_web_sessions WHERE token_hash=$1',[h]);res.clearCookie('__Secure-yhai_cash',{path:'/purchase',secure:true,httpOnly:true,sameSite:'strict'});res.json({ok:true});}));
+cashRouter.post('/api/create',cashRoute(async(req,res)=>{const uid=await cashUser(req);if(!cashCanBuy(uid))throw cashError(403,'Приём новых платежей ещё не открыт.');cashRate('create:'+uid,5,60000);cashRate('create-global',30,60000);const {plan:code,method,requestId,accept,termsVersion}=req.body||{};const plan=typeof code==='string'&&Object.hasOwn(PLANS,code)?PLANS[code]:null;if(!plan||!cashMethods.includes(method)||!cashUuid(requestId)||accept!==true||termsVersion!==CASH_TERMS)throw cashError(400,'Выбери тариф, способ оплаты и подтверди актуальные условия.');res.json(await cashCreate(uid,plan,method,requestId));}));
+cashRouter.post('/api/sync',cashRoute(async(req,res)=>{const uid=await cashUser(req),id=String(req.body?.id||'');if(!/^\d{1,18}$/.test(id))throw cashError(400,'Некорректный заказ.');cashRate('sync:'+uid,5,60000);cashRate('sync-global',40,60000);const order=(await pool.query(CASH_SELECT+' AND o.id=$1 AND o.telegram_id=$2',[id,uid])).rows[0];res.json(await cashSync(order));}));
+cashRouter.use((req,res)=>res.sendStatus(404));
+app.use('/purchase',cashRouter);
+// Browser cannot use the webhook to confirm a payment. Re-read authoritative API status.
+app.post('/cashera/webhook',async(req,res)=>{
+ res.set('Cache-Control','no-store');if(!cashReady||!cashConfigured())return res.sendStatus(503);
+ if(!cashEqual(req.get('X-Api-Key'),CASH_API_KEY)||!cashEqual(req.get('X-Secret'),CASH_SECRET))return res.sendStatus(403);
+ if(req.body?.event!=='transaction.status_updated')return res.sendStatus(200);
+ const t=req.body.transaction;if(!t||!cashExternal(t.external_id)||!cashUuid(t.uuid))return res.sendStatus(200);
+ if(cashWebhookActive>=4)return res.sendStatus(503);cashWebhookActive++;
+ try{const order=(await pool.query(CASH_SELECT+' AND c.external_id=$1',[t.external_id])).rows[0];if(!order)return res.sendStatus(200);if(order.provider_uuid&&String(order.provider_uuid).toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(403);const current=await cashApi('/'+encodeURIComponent(t.uuid));if(!current||current.uuid.toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(503);await cashApply(order.external_id,current);return res.sendStatus(200);}catch(e){console.warn('Cashera webhook reconciliation failed');return res.sendStatus(503);}finally{cashWebhookActive--;}
+});
+// Private admin: financial data are separate from Stars, no secret exposure.
+adminRouter.post('/api/cashera',cashRoute(async(req,res)=>{
+ if(!cashReady)throw cashError(503,'Миграция Cashera не завершена.');
+ const totals=(await pool.query(`SELECT count(*) FILTER(WHERE o.payment_status='paid') AS paid,count(*) FILTER(WHERE o.payment_status='pending') AS pending,count(*) FILTER(WHERE o.payment_status IN ('refunded','chargeback')) AS reversed,COALESCE(sum(c.gross_minor) FILTER(WHERE o.payment_status='paid'),0) AS gross,COALESCE(sum(c.net_minor) FILTER(WHERE o.payment_status='paid'),0) AS net,COALESCE(sum(c.fee_minor) FILTER(WHERE o.payment_status='paid'),0) AS fee,count(*) FILTER(WHERE o.payment_status='paid' AND c.receipt_marked_at IS NULL) AS receipts FROM orders o JOIN cashera_payments c ON c.order_id=o.id`)).rows[0];
+ const rows=(await pool.query(`SELECT o.id::text,o.telegram_id::text,o.product_code,o.amount,o.payment_status,o.created_at,o.paid_at,c.method,c.provider_uuid,c.external_id,c.gross_minor,c.net_minor,c.fee_minor,c.receipt_marked_at,c.refund_receipt_marked_at,c.last_check_at FROM orders o JOIN cashera_payments c ON c.order_id=o.id ORDER BY CASE WHEN o.payment_status='paid' AND c.receipt_marked_at IS NULL THEN 0 WHEN o.payment_status IN ('refunded','chargeback') AND c.receipt_marked_at IS NOT NULL AND c.refund_receipt_marked_at IS NULL THEN 1 ELSE 2 END,o.id DESC LIMIT 100`)).rows;
+ res.json({configured:cashConfigured(),enabled:CASH_ENABLED,testOnly:CASH_TEST_ONLY,termsVersion:CASH_TERMS,totals,rows});
+}));
+adminRouter.post('/api/cashera/action',cashRoute(async(req,res)=>{const id=String(req.body?.id||''),action=req.body?.action;if(!/^\d{1,18}$/.test(id)||!['sync','receipt','refund_receipt'].includes(action))throw cashError(400,'Некорректное действие.');if(action==='sync'){cashRate('admin-sync',15,60000);return res.json(await cashSync((await pool.query(CASH_SELECT+' AND o.id=$1',[id])).rows[0]));}const sql=action==='receipt'?"UPDATE cashera_payments c SET receipt_marked_at=COALESCE(receipt_marked_at,now()) FROM orders o WHERE c.order_id=o.id AND o.id=$1 AND o.payment_status='paid'":"UPDATE cashera_payments c SET refund_receipt_marked_at=COALESCE(refund_receipt_marked_at,now()) FROM orders o WHERE c.order_id=o.id AND o.id=$1 AND o.payment_status IN ('refunded','chargeback') AND c.receipt_marked_at IS NOT NULL";if(!(await pool.query(sql,[id])).rowCount)throw cashError(409,'Статус заказа не позволяет это действие.');res.json({ok:true});}));
+// END CASHERA PAYMENT 1.0
+
 app.use("/admin", adminRouter);
 app.get("/admin.html", (req,res)=>{res.set("Cache-Control","no-store");res.redirect(302,"/admin");});
 
@@ -390,6 +547,7 @@ app.use((req, res, next) => {
 // WEB APP — СТАТИЧЕСКИЕ ФАЙЛЫ
 // ==========================================
 
+app.use((req,res,next)=>{if(["/purchase.html","/purchase.js"].includes(req.path.toLowerCase()))return res.redirect(302,"/purchase");next();});
 app.use(express.static(path.join(__dirname, "public")));
 
 // ==========================================
@@ -451,7 +609,7 @@ async function findValidLicense(licenseKey, deviceId) {
   }
 
   if (
-    license.payment_provider !== "telegram_stars" ||
+    !["telegram_stars", "cashera"].includes(license.payment_provider) ||
     license.payment_status !== "paid"
   ) {
     return {
@@ -536,7 +694,7 @@ async function issueTrial(chatId,user) {
   if(String(chatId)!==String(user.id)) return;
   const uid=String(user.id);
   const row=await tokenTransaction(uid,async db=>{
-    const paid=await db.query(`SELECT 1 FROM orders WHERE telegram_id=$1 AND payment_provider='telegram_stars' AND payment_status='paid' LIMIT 1`,[uid]);
+    const paid=await db.query(`SELECT 1 FROM orders WHERE telegram_id=$1 AND payment_provider IN ('telegram_stars','cashera') AND payment_status='paid' LIMIT 1`,[uid]);
     if(paid.rowCount) return null;
     await db.query(`INSERT INTO trial_access(telegram_id,access_key) VALUES($1,$2) ON CONFLICT(telegram_id) DO NOTHING`,[uid,'TRIAL-'+crypto.randomBytes(24).toString('hex').toUpperCase()]);
     return (await db.query('SELECT access_key,used,blocked FROM trial_access WHERE telegram_id=$1',[uid])).rows[0];
@@ -686,7 +844,7 @@ app.post("/license/activate", async (req, res) => {
     }
 
     if (
-      license.payment_provider !== "telegram_stars" ||
+      !["telegram_stars", "cashera"].includes(license.payment_provider) ||
       license.payment_status !== "paid"
     ) {
       await db.query("ROLLBACK");
@@ -1068,6 +1226,7 @@ async function handlePreCheckout(query) {
 
   if (
     !order ||
+    order.payment_provider !== "telegram_stars" ||
     order.currency !== "XTR" ||
     Number(order.amount) !== Number(query.total_amount) ||
     query.currency !== "XTR"
@@ -1149,6 +1308,7 @@ async function handleSuccessfulPayment(message) {
     }
 
     if (
+      order.payment_provider !== "telegram_stars" ||
       order.currency !== "XTR" ||
       Number(order.amount) !== Number(payment.total_amount) ||
       payment.currency !== "XTR"
@@ -1378,6 +1538,7 @@ async function createAdminTestPurchase(user, chatId) {
 // ==========================================
 
 async function showProfile(chatId, user) {
+  if(String(chatId)!==String(user.id))return;
   const result = await pool.query(
     `SELECT
       (SELECT COUNT(*) FROM orders
@@ -1437,6 +1598,7 @@ async function showProfile(chatId, user) {
 // ==========================================
 
 async function showOrders(chatId, user) {
+  if(String(chatId)!==String(user.id))return;
   const result = await pool.query(
     `SELECT
       o.id,
@@ -1530,6 +1692,8 @@ async function handleTelegramUpdate(update) {
 
     const command = (message.text || "").trim();
 
+    const webLogin = /^\/start(?:@\w+)?\s+web_([a-f0-9]{32})$/.exec(command);
+    if(webLogin){await cashSendLogin(chatId,user,webLogin[1]);return;}
     if (/^\/start(?:@\w+)?\s+trial$/i.test(command)) {
       await issueTrial(chatId,user);return;
     }
@@ -2294,6 +2458,7 @@ app.listen(PORT, "0.0.0.0", async () => {
 
   try {
     await initializeDatabase();
+    try{await initCashera();console.log("Cashera: схема базы готова");}catch{console.error("Cashera: миграция не выполнена, рублёвые платежи отключены");}
     await loadCostPolicy();
     const sample=()=>{loadHistory.push({...loadSnapshot(),time:new Date().toISOString()});if(loadHistory.length>120)loadHistory.shift();};
     sample();setInterval(sample,30000).unref();
