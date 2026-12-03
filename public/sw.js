@@ -1,4 +1,4 @@
-const CACHE_NAME = "yhai-pwa-v14-cost-control";
+const CACHE_NAME = "yhai-pwa-v15-payment";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -43,6 +43,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (/^\/(?:purchase(?:\/|\.|$)|cashera(?:\/|$))/i.test(url.pathname)) return;
   if (url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
   if (url.pathname.startsWith("/license/") || url.pathname.startsWith("/study/") ||
       ["/solve", "/chat", "/ai-chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
