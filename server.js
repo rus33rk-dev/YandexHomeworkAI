@@ -364,12 +364,13 @@ adminRouter.post('/api/cost-control/update',async(req,res)=>{
     await loadCostPolicy();res.json({ok:true});
   }catch(e){console.error('Cost policy:',e.message);res.status(503).json({error:'Не удалось применить настройки.'});}
 });
-// CASHERA PAYMENT 1.0 — separate website checkout; Telegram shop remains Stars-only.
+// CASHERA PAYMENT 1.0 — website checkout; optional Telegram SBP checkout is separately gated.
 const CASH_API_KEY = process.env.CASHERA_API_KEY || '';
 const CASH_SECRET = process.env.CASHERA_API_SECRET || '';
 const CASH_ENABLED = process.env.CASHERA_ENABLED === 'true';
 const CASH_TEST_ONLY = process.env.CASHERA_TEST_ONLY !== 'false';
 const CASH_TERMS = String(process.env.CASHERA_TERMS_VERSION || '').slice(0,100);
+const CASH_BOT_ENABLED = process.env.CASHERA_BOT_ENABLED === 'true';
 const CASH_BASE = 'https://api.cashera.cash/api/v1/integration/transactions';
 const CASH_ORIGIN = new URL(PUBLIC_URL).origin;
 let cashReady = false;
@@ -443,7 +444,7 @@ async function cashApply(external,t){
   }else if(status!=='paid')await db.query('UPDATE orders SET payment_status=$2 WHERE id=$1',[order.id,status]);
   const url=status==='pending'?cashSafeUrl(t.payment_url):null;
   await db.query(`UPDATE cashera_payments SET provider_uuid=$2::uuid,payment_url=CASE WHEN $3='pending' THEN COALESCE($4,payment_url) ELSE NULL END,last_check_at=now() WHERE order_id=$1`,[order.id,t.uuid,status,url]);
-  return {id:order.id,status,paymentUrl:status==='pending'?(url||cashSafeUrl(order.payment_url)):null};
+  return {id:order.id,status,paymentUrl:status==='pending'?(url||cashSafeUrl(order.payment_url)):null,newlyPaid:status==='paid'&&order.payment_status!=='paid'};
  });
 }
 async function cashLookup(order){const t=await cashApi(order.provider_uuid?'/'+encodeURIComponent(order.provider_uuid):'/by-external-id/'+encodeURIComponent(order.external_id));if(!t)return null;return cashApply(order.external_id,t);}
@@ -462,7 +463,7 @@ async function cashSendLogin(chatId,user,challenge){
  if(!r.rowCount){await telegramRequest('sendMessage',{chat_id:chatId,text:'Этот запрос входа уже использован или истёк. Создай новый запрос на сайте.'});return;}
  await telegramRequest('sendMessage',{chat_id:chatId,text:`Код входа в Homework AI: ${code}\n\nДействует до 10 минут. Вводи только на самостоятельно открытом сайте Homework AI. Никому не пересылай, даже поддержке. Если не запрашивал вход — проигнорируй.`});
 }
-async function cashReserveOrder(uid,plan,method,requestId){
+async function cashReserveOrder(uid,plan,method,requestId,source='web'){
  return cashTx(async db=>{
   await db.query('SELECT telegram_id FROM customers WHERE telegram_id=$1 FOR UPDATE',[uid]);
   const exact=(await db.query(CASH_SELECT+' AND c.request_id=$1::uuid AND o.telegram_id=$2',[requestId,uid])).rows[0];
@@ -473,12 +474,13 @@ async function cashReserveOrder(uid,plan,method,requestId){
   if(Number(count.rows[0].n)>=10)throw cashError(429,'Достигнут лимит новых заказов за сутки.');
   const order=(await db.query("INSERT INTO orders(telegram_id,product_code,amount,currency,payment_provider,payment_status) VALUES($1,$2,$3,'RUB','cashera','pending') RETURNING id::text",[uid,plan.code,plan.rubles])).rows[0];
   const external='yhai-cash-'+crypto.randomBytes(16).toString('hex');
-  const payload={amount:plan.rubles*100,currency:'RUB',payment_method:method,external_id:external,description:'Homework AI Premium — '+plan.title,callback_url:CASH_ORIGIN+'/cashera/webhook',success_url:CASH_ORIGIN+'/purchase?returned=1',fail_url:CASH_ORIGIN+'/purchase?returned=1'};
+  const returnUrl=source==='bot'?'https://t.me/serversaiaiabot?start=cashreturn_'+order.id:CASH_ORIGIN+'/purchase?returned=1';
+  const payload={amount:plan.rubles*100,currency:'RUB',payment_method:method,external_id:external,description:'Homework AI Premium — '+plan.title,callback_url:CASH_ORIGIN+'/cashera/webhook',success_url:returnUrl,fail_url:returnUrl};
   await db.query(`INSERT INTO cashera_payments(order_id,external_id,request_id,method,amount_minor,payload,terms_version) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)`,[order.id,external,requestId,method,payload.amount,JSON.stringify(payload),CASH_TERMS]);
   return {...order,external_id:external,method,product_code:plan.code,amount:plan.rubles,amount_minor:payload.amount,payload,payment_status:'pending'};
  });
 }
-async function cashCreate(uid,plan,method,requestId){const order=await cashReserveOrder(uid,plan,method,requestId);if(order.payment_status!=='pending')return {id:order.id,status:order.payment_status};if(order.provider_uuid){const result=await cashLookup(order);if(result)return result;throw cashError(503,'Существующий заказ пока не найден у провайдера. Обратись в поддержку.');}const t=await cashApi('',order.payload);return cashApply(order.external_id,t);}
+async function cashCreate(uid,plan,method,requestId,source='web'){const order=await cashReserveOrder(uid,plan,method,requestId,source);if(order.payment_status!=='pending')return {id:order.id,status:order.payment_status};if(order.provider_uuid){const result=await cashLookup(order);if(result)return result;throw cashError(503,'Существующий заказ пока не найден у провайдера. Обратись в поддержку.');}const t=await cashApi('',order.payload);return cashApply(order.external_id,t);}
 async function cashHistory(uid){return (await pool.query(`SELECT o.id::text,o.product_code,o.amount,o.payment_status,o.created_at,o.paid_at,c.method,c.payment_url,c.receipt_marked_at,c.refund_receipt_marked_at,CASE WHEN o.payment_status='paid' AND l.status='active' AND l.expires_at>now() THEN l.license_key ELSE NULL END AS license_key,l.expires_at FROM orders o JOIN cashera_payments c ON c.order_id=o.id LEFT JOIN licenses l ON l.order_id=o.id WHERE o.telegram_id=$1 AND o.payment_provider='cashera' ORDER BY o.id DESC LIMIT 50`,[uid])).rows.map(r=>({...r,payment_url:r.payment_status==='pending'?cashSafeUrl(r.payment_url):null}));}
 async function cashSync(order){if(!order)throw cashError(404,'Заказ не найден.');const result=await cashLookup(order);if(!result)throw cashError(409,'Cashera ещё не нашла заказ. Если деньги списаны, обратись в поддержку. Если нет — повтори создание с тем же тарифом и способом.');return result;}
 function cashPageHeaders(res){res.set({'Cache-Control':'no-store, private','Pragma':'no-cache','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'origin','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});}
@@ -502,7 +504,7 @@ app.post('/cashera/webhook',async(req,res)=>{
  if(req.body?.event!=='transaction.status_updated')return res.sendStatus(200);
  const t=req.body.transaction;if(!t||!cashExternal(t.external_id)||!cashUuid(t.uuid))return res.sendStatus(200);
  if(cashWebhookActive>=4)return res.sendStatus(503);cashWebhookActive++;
- try{const order=(await pool.query(CASH_SELECT+' AND c.external_id=$1',[t.external_id])).rows[0];if(!order)return res.sendStatus(200);if(order.provider_uuid&&String(order.provider_uuid).toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(403);const current=await cashApi('/'+encodeURIComponent(t.uuid));if(!current||current.uuid.toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(503);await cashApply(order.external_id,current);return res.sendStatus(200);}catch(e){console.warn('Cashera webhook reconciliation failed');return res.sendStatus(503);}finally{cashWebhookActive--;}
+ try{const order=(await pool.query(CASH_SELECT+' AND c.external_id=$1',[t.external_id])).rows[0];if(!order)return res.sendStatus(200);if(order.provider_uuid&&String(order.provider_uuid).toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(403);const current=await cashApi('/'+encodeURIComponent(t.uuid));if(!current||current.uuid.toLowerCase()!==t.uuid.toLowerCase())return res.sendStatus(503);const result=await cashApply(order.external_id,current);if(result.newlyPaid)await cashBotNotify(order.telegram_id,result.id);return res.sendStatus(200);}catch(e){console.warn('Cashera webhook reconciliation failed');return res.sendStatus(503);}finally{cashWebhookActive--;}
 });
 // Private admin: financial data are separate from Stars, no secret exposure.
 adminRouter.post('/api/cashera',cashRoute(async(req,res)=>{
@@ -1005,7 +1007,7 @@ app.get("/db-health", async (req, res) => {
 // TELEGRAM API
 // ==========================================
 
-async function telegramRequest(method, data) {
+async function telegramRequest(method, data, timeoutMs) {
   if (!TELEGRAM_TOKEN) {
     throw new Error("TELEGRAM_BOT_TOKEN не настроен");
   }
@@ -1017,7 +1019,8 @@ async function telegramRequest(method, data) {
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(data)
+      body: JSON.stringify(data),
+      ...(timeoutMs ? {signal:AbortSignal.timeout(timeoutMs)} : {})
     }
   );
 
@@ -1086,54 +1089,87 @@ async function sendShopMenu(chatId) {
 // КАТАЛОГ ТАРИФОВ
 // ==========================================
 
-async function showCatalog(chatId) {
-  const text =
-    "🛍 МАГАЗИН YANDEX HOMEWORK AI\n\n" +
-    "Выбери подходящий тариф:\n\n" +
-    "🔹 1 месяц — 149 ₽ / 100 ⭐\n" +
-    "🔹 3 месяца — 399 ₽ / 270 ⭐\n" +
-    "🔹 6 месяцев — 699 ₽ / 470 ⭐\n" +
-    "🔹 12 месяцев — 1099 ₽ / 740 ⭐\n\n" +
-    "Оплата банковской картой будет добавлена отдельно.\n" +
-    "Сейчас доступна оплата Telegram Stars.";
-
-  const keyboard = [
-    [{ text: "1 месяц — 100 ⭐", callback_data: "buy_month" }],
-    [{ text: "3 месяца — 270 ⭐", callback_data: "buy_three_months" }],
-    [{ text: "6 месяцев — 470 ⭐", callback_data: "buy_six_months" }],
-    [{ text: "12 месяцев — 740 ⭐", callback_data: "buy_year" }]
-  ];
-
-  if (
-    ADMIN_TELEGRAM_ID &&
-    String(chatId) === String(ADMIN_TELEGRAM_ID)
-  ) {
-    keyboard.push([
-      {
-        text: "🧪 ТЕСТОВАЯ ПОКУПКА (без оплаты)",
-        callback_data: "admin_test_month"
-      }
-    ]);
+async function showCatalog(chatId,user,chatType) {
+  const botCash=Boolean(user&&cashBotCanBuy(chatId,user,chatType));
+  const text = "🛍 МАГАЗИН HOMEWORK AI\n\nВыбери тариф:\n\n"+
+    Object.values(PLANS).map(p=>`🔹 ${p.title} — ${p.stars} ⭐${botCash?' / '+p.rubles+' ₽':''}`).join('\n')+
+    (botCash?'\n\nДоступна оплата Stars или СБП через Cashera.':'\n\nДоступна оплата Telegram Stars.');
+  const keyboard = Object.values(PLANS).map(p=>[{text:`${p.title} — ${p.stars} ⭐`,callback_data:'buy_'+p.code}]);
+  if(botCash)keyboard.push([{text:'💳 Оплатить через СБП',callback_data:'cashbot_menu'}]);
+  if (ADMIN_TELEGRAM_ID && String(chatId) === String(ADMIN_TELEGRAM_ID)) {
+    keyboard.push([{text:'🧪 ТЕСТОВАЯ ПОКУПКА (без оплаты)',callback_data:'admin_test_month'}]);
   }
-
-  keyboard.push([{ text: "📄 Публичная оферта (проект)", url: "https://yandex-homework-ai.onrender.com/offer.html" }]);
-  keyboard.push([{ text: "🔒 Политика конфиденциальности", url: "https://yandex-homework-ai.onrender.com/privacy.html" }]);
-
-  keyboard.push([
-    {
-      text: "↩️ Главное меню",
-      callback_data: "shop_menu"
-    }
-  ]);
-
-  await telegramRequest("sendMessage", {
-    chat_id: chatId,
-    text,
-    reply_markup: {
-      inline_keyboard: keyboard
-    }
-  });
+  keyboard.push([{text:'📄 Публичная оферта',url:CASH_ORIGIN+'/offer.html'}],
+    [{text:'🔒 Политика конфиденциальности',url:CASH_ORIGIN+'/privacy.html'}],
+    [{text:'↩️ Главное меню',callback_data:'shop_menu'}]);
+  await telegramRequest('sendMessage',{chat_id:chatId,text,reply_markup:{inline_keyboard:keyboard}});
 }
+
+// BOT SBP CHECKOUT 1.0 — private-chat only. No new payment tables or API keys.
+let cashBotActive=0;
+function cashBotPrivate(chatId,user,chatType){return chatType==='private'&&user&&String(chatId)===String(user.id);}
+function cashBotCanBuy(chatId,user,chatType){return Boolean(CASH_BOT_ENABLED&&cashBotPrivate(chatId,user,chatType)&&cashCanBuy(user.id));}
+function cashBotPlan(code){return typeof code==='string'&&Object.hasOwn(PLANS,code)?PLANS[code]:null;}
+function cashBotSign(uid,plan,nonce){return crypto.createHmac('sha256',CASH_SECRET).update(JSON.stringify(['bot-sbp',String(uid),plan.code,plan.rubles,CASH_TERMS,nonce])).digest('hex').slice(0,24);}
+function cashBotConfirmData(uid,plan,now=Date.now()){
+ const nonce=Math.floor(now/1000).toString(16).padStart(8,'0')+crypto.randomBytes(4).toString('hex');
+ return 'cbp:'+plan.code+':'+nonce+':'+cashBotSign(uid,plan,nonce);
+}
+function cashBotParse(uid,data,now=Date.now()){
+ const m=/^cbp:([a-z_]+):([a-f0-9]{16}):([a-f0-9]{24})$/.exec(data||'');if(!m)return null;
+ const plan=cashBotPlan(m[1]);const age=Math.floor(now/1000)-parseInt(m[2].slice(0,8),16);
+ if(!plan||age<0||age>900||!cashEqual(m[3],cashBotSign(uid,plan,m[2])))return null;
+ const h=cashHash(JSON.stringify(['bot-sbp-request',String(uid),m[0]])).slice(0,32);
+ return {plan,requestId:h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20)};
+}
+async function cashBotSend(chatId,text,keyboard=[]){return telegramRequest('sendMessage',{chat_id:chatId,text,protect_content:true,reply_markup:{inline_keyboard:[...keyboard,[{text:'📦 Мои покупки',callback_data:'shop_orders'}],[{text:'↩️ Магазин',callback_data:'shop_catalog'}]]}},5000);}
+async function cashBotLicense(uid,id){return (await pool.query(`SELECT l.license_key,l.expires_at FROM licenses l JOIN orders o ON o.id=l.order_id WHERE o.id=$1 AND o.telegram_id=$2 AND o.payment_provider='cashera' AND o.payment_status='paid' AND l.status='active' AND l.expires_at>now()`,[id,String(uid)])).rows[0];}
+async function cashBotResult(chatId,uid,result,plan){
+ if(result.status==='paid'){
+  const license=await cashBotLicense(uid,result.id);
+  return cashBotSend(chatId,`✅ Оплата заказа #${result.id} подтверждена.`+(license?`\n\n🔑 Лицензия: ${license.license_key}\nДействует до ${new Date(license.expires_at).toLocaleDateString('ru-RU')}`:'\nАктивная лицензия не найдена. Обратись в поддержку.'));
+ }
+ const keyboard=[];const url=result.status==='pending'?cashSafeUrl(result.paymentUrl):null;
+ if(url)keyboard.push([{text:'💳 Перейти к оплате',url}]);
+ keyboard.push([{text:'🔄 Проверить оплату',callback_data:'cashcheck:'+result.id}]);
+ const text=result.status==='pending'?`Заказ #${result.id} · ${plan.title} · ${plan.rubles} ₽\n\n${url?'Открой платёжную страницу Cashera и проверь сумму.':'Ссылка ещё не готова. Проверь статус этого заказа позже.'}\nПосле оплаты нажми «Проверить оплату». Не оплачивай повторно, если деньги уже списаны.`:`Заказ #${result.id}: ${result.status}. Если деньги списаны, обратись в поддержку и не оплачивай повторно.`;
+ return cashBotSend(chatId,text,keyboard);
+}
+async function cashBotNotify(uid,id){
+ // Best effort: order and license already committed. Manual check and history remain available.
+ try{const license=await cashBotLicense(uid,id);if(license)await cashBotSend(uid,`✅ Рублёвая оплата заказа #${id} подтверждена.\n\n🔑 Лицензия: ${license.license_key}\nДействует до ${new Date(license.expires_at).toLocaleDateString('ru-RU')}`);}catch{console.warn('Cashera: Telegram payment notification not delivered');}
+}
+async function cashBotHandle(chatId,user,chatType,data){
+ if(!cashBotPrivate(chatId,user,chatType))return;
+ const uid=String(user.id);
+ // Reconciliation of old orders remains available even when new purchases are disabled.
+ const check=/^cashcheck:(\d{1,18})$/.exec(data);
+ if(!check&&!cashBotCanBuy(chatId,user,chatType))return cashBotSend(chatId,'Новые платежи через СБП пока недоступны.');
+ let acquired=false;
+ try{
+  cashRate('bot:'+uid,12,60000);cashRate('bot-global',60,60000);
+  if(check){
+   if(!cashLoginReady())throw cashError(503,'Проверка временно недоступна.');
+   if(cashBotActive>=3)throw cashError(503,'Магазин занят. Повтори позже.');cashBotActive++;acquired=true;
+   cashRate('sync:'+uid,5,60000);cashRate('sync-global',40,60000);
+   const order=(await pool.query(CASH_SELECT+' AND o.id=$1 AND o.telegram_id=$2',[check[1],uid])).rows[0];
+   if(!order)throw cashError(404,'Заказ не найден.');
+   const result=await cashSync(order);return await cashBotResult(chatId,uid,result,{title:PLANS[order.product_code]?.title||order.product_code,rubles:order.amount});
+  }
+  if(data==='cashbot_menu')return await cashBotSend(chatId,'💳 Оплата через СБП\nВыбери срок подписки:',Object.values(PLANS).map(p=>[{text:p.title+' — '+p.rubles+' ₽',callback_data:'cashplan:'+p.code}]));
+  if(data.startsWith('cashplan:')){
+   const plan=cashBotPlan(data.slice(9));if(!plan)throw cashError(400,'Тариф не найден.');
+   return await cashBotSend(chatId,`Homework AI Premium — ${plan.title}\nК оплате: ${plan.rubles} ₽ через СБП.\nРазовая оплата, без автосписаний. Срок лицензии начинается после подтверждения оплаты; остаток предыдущей подписки не переносится. Если ты несовершеннолетний, необходимо согласие законного представителя.\nОзнакомься с офертой и политикой конфиденциальности. Нажатие «Принимаю» подтверждает условия (${CASH_TERMS}).`,[[{text:'📄 Оферта',url:CASH_ORIGIN+'/offer.html'}],[{text:'🔒 Конфиденциальность',url:CASH_ORIGIN+'/privacy.html'}],[{text:'Принимаю · создать счёт '+plan.rubles+' ₽',callback_data:cashBotConfirmData(uid,plan)}]]);
+  }
+  const confirmation=cashBotParse(uid,data);if(!confirmation)throw cashError(400,'Подтверждение истекло или недействительно. Выбери тариф заново.');
+  if(cashBotActive>=3)throw cashError(503,'Магазин занят. Повтори позже.');cashBotActive++;acquired=true;
+  cashRate('create:'+uid,5,60000);cashRate('create-global',30,60000);
+  const result=await cashCreate(uid,confirmation.plan,'sbp',confirmation.requestId,'bot');
+  return await cashBotResult(chatId,uid,result,confirmation.plan);
+ }catch(e){if(!e.cashStatus)console.warn('Cashera: Telegram checkout error');return await cashBotSend(chatId,e.cashStatus?e.message:'Сервис оплаты временно недоступен. Проверь «Мои покупки» и не оплачивай повторно.');}
+ finally{if(acquired)cashBotActive--;}
+}
+// END BOT SBP CHECKOUT 1.0
 
 // ==========================================
 // СОЗДАНИЕ СЧЁТА TELEGRAM STARS
@@ -1608,7 +1644,7 @@ async function showOrders(chatId, user) {
       o.payment_provider,
       o.payment_status,
       o.created_at,
-      l.license_key
+      CASE WHEN o.payment_status='paid' AND l.status='active' AND l.expires_at>NOW() THEN l.license_key ELSE NULL END AS license_key
      FROM orders o
      LEFT JOIN licenses l ON l.order_id = o.id
      WHERE o.telegram_id = $1
@@ -1647,7 +1683,8 @@ async function showOrders(chatId, user) {
   await telegramRequest("sendMessage", {
     chat_id: chatId,
     text: "📦 МОИ ПОКУПКИ\n\n" + text,
-    reply_markup: shopMenu()
+    protect_content:true,
+    reply_markup: {inline_keyboard:[...result.rows.filter(o=>o.payment_provider==='cashera'&&o.payment_status==='pending').map(o=>[{text:`🔄 Проверить заказ #${o.id}`,callback_data:'cashcheck:'+o.id}]),...shopMenu().inline_keyboard]}
   });
 }
 
@@ -1694,6 +1731,8 @@ async function handleTelegramUpdate(update) {
 
     const webLogin = /^\/start(?:@\w+)?\s+web_([a-f0-9]{32})$/.exec(command);
     if(webLogin){await cashSendLogin(chatId,user,webLogin[1]);return;}
+    const cashReturn=/^\/start(?:@\w+)?\s+cashreturn_(\d{1,18})$/.exec(command);
+    if(cashReturn){await cashBotHandle(chatId,user,message.chat.type,'cashcheck:'+cashReturn[1]);return;}
     if (/^\/start(?:@\w+)?\s+trial$/i.test(command)) {
       await issueTrial(chatId,user);return;
     }
@@ -1742,8 +1781,13 @@ async function handleTelegramUpdate(update) {
       callback_query_id: query.id
     });
 
-    if (!user || !chatId) return;
+    if (!user || !chatId || typeof query.data!=='string') return;
 
+    if (/^(?:cashbot_menu$|cashplan:|cbp:|cashcheck:)/.test(query.data)) {
+      if(!cashBotPrivate(chatId,user,query.message?.chat?.type))return;
+      await saveTelegramCustomer(user);
+      await cashBotHandle(chatId,user,query.message.chat.type,query.data);return;
+    }
     await saveTelegramCustomer(user);
 
     if (query.data === "admin_test_month") {
@@ -1767,7 +1811,7 @@ async function handleTelegramUpdate(update) {
       await issueTrial(chatId,user);return;
     }
     if (query.data === "shop_catalog") {
-      await showCatalog(chatId);
+      await showCatalog(chatId,user,query.message?.chat?.type);
       return;
     }
 
