@@ -238,6 +238,7 @@ app.use((req,res,next)=>{
  if(req.path.toLowerCase().startsWith('/purchase')&&(req.get('Origin')!==CASH_ORIGIN||req.get('X-YHAI-Purchase')!=='1'))return res.sendStatus(403);
  return cashJson(req,res,error=>error?res.sendStatus(error.status===413?413:400):next());
 });
+app.use('/partner/api',express.json({limit:'4kb'}));
 app.use(express.json({ limit: "2mb" }));
 
 // ==========================================
@@ -516,6 +517,7 @@ adminRouter.post('/api/cashera',cashRoute(async(req,res)=>{
 adminRouter.post('/api/cashera/action',cashRoute(async(req,res)=>{const id=String(req.body?.id||''),action=req.body?.action;if(!/^\d{1,18}$/.test(id)||!['sync','receipt','refund_receipt'].includes(action))throw cashError(400,'Некорректное действие.');if(action==='sync'){cashRate('admin-sync',15,60000);return res.json(await cashSync((await pool.query(CASH_SELECT+' AND o.id=$1',[id])).rows[0]));}const sql=action==='receipt'?"UPDATE cashera_payments c SET receipt_marked_at=COALESCE(receipt_marked_at,now()) FROM orders o WHERE c.order_id=o.id AND o.id=$1 AND o.payment_status='paid'":"UPDATE cashera_payments c SET refund_receipt_marked_at=COALESCE(refund_receipt_marked_at,now()) FROM orders o WHERE c.order_id=o.id AND o.id=$1 AND o.payment_status IN ('refunded','chargeback') AND c.receipt_marked_at IS NOT NULL";if(!(await pool.query(sql,[id])).rowCount)throw cashError(409,'Статус заказа не позволяет это действие.');res.json({ok:true});}));
 // END CASHERA PAYMENT 1.0
 
+const partner = require("./partner").install({app,adminRouter,pool});
 app.use("/admin", adminRouter);
 app.get("/admin.html", (req,res)=>{res.set("Cache-Control","no-store");res.redirect(302,"/admin");});
 
@@ -1720,6 +1722,7 @@ async function handleTelegramUpdate(update) {
 
     if (!user) return;
 
+    try { await partner.attribute(user,message.chat.type,(message.text||"").trim()); } catch { console.error("Partner: attribution failed"); }
     await saveTelegramCustomer(user);
 
     if (message.successful_payment) {
@@ -2503,6 +2506,7 @@ app.listen(PORT, "0.0.0.0", async () => {
   try {
     await initializeDatabase();
     try{await initCashera();console.log("Cashera: схема базы готова");}catch{console.error("Cashera: миграция не выполнена, рублёвые платежи отключены");}
+    try { await partner.init(); console.log("Partner: schema ready"); } catch { console.error("Partner: migration failed"); }
     await loadCostPolicy();
     const sample=()=>{loadHistory.push({...loadSnapshot(),time:new Date().toISOString()});if(loadHistory.length>120)loadHistory.shift();};
     sample();setInterval(sample,30000).unref();
