@@ -1,8 +1,8 @@
-const CACHE_NAME = "yhai-pwa-v17-math-fix";
+const CACHE_NAME = "yhai-pwa-v18-geometry-fix";
 const APP_SHELL = [
   "/",
   "/index.html",
-  "/styles.css?v=neon22-book1",
+  "/styles.css?v=geometry273",
   "/app.js?v=math271",
   "/token-profile.js?v=cost1",
   "/study.css?v=1",
@@ -14,7 +14,7 @@ const APP_SHELL = [
   "/math-core.js?v=271",
   "/math-config.js?v=271",
   "/math-visual.js?v=271",
-  "/math-visual.css?v=271",
+  "/math-visual.css?v=273",
   "/vendor/mathjax-tex-svg.js?v=271",
   "/manifest.webmanifest",
   "/icons/book-192.png",
