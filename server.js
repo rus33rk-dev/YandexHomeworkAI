@@ -986,7 +986,7 @@ app.get("/health", (req, res) => {
   res.json({
     status: "ok",
     service: "Yandex Homework AI",
-    version: "2.7.2-token-hotfix"
+    version: "2.7.3-geometry-hotfix"
   });
 });
 
@@ -2232,6 +2232,26 @@ app.post('/study/generate', requireLicense, async (req,res)=>{
   }catch(e){if(quotaError(res,e))return;console.error('Study generation:',e.message);return res.status(503).json({error:'Не удалось создать материал. Повтори позже.'});}
 });
 
+// Exact, unconstrained construction requests only. Never infer missing lengths or angles.
+function localTriangleConstruction(task) {
+  const t=String(task||'').replace(/^Режим:[^\n]*\n\s*Задание:\s*/i,'').trim().replace(/\s+/g,' ');
+  const m=t.match(/^(?:построй(?:те)?|нарисуй(?:те)?|начерти(?:те)?)\s+треугольник\s+([A-Z])([A-Z])([A-Z])(?:\s*[,.;]?\s*(?:и\s+)?проведи(?:те)?\s+высоту\s+([A-Z])([A-Z])(?:\s*[,.;]?\s*(?:и\s+)?(?:обозначь(?:те)?|отметь(?:те)?|покажи(?:те)?)\s+прямой\s+угол)?)?[.!?]?$/iu);
+  if(!m)return null;
+  const names=m.slice(1,4).map(n=>n.toUpperCase());
+  if(new Set(names).size!==3)return null;
+  const altitude=m[4]?names.indexOf(m[4].toUpperCase()):null;
+  // The existing renderer labels the altitude foot H. Do not silently rename other points.
+  if(m[4]&&(altitude<0||m[5].toUpperCase()!=='H'||names.includes('H')))return null;
+  const base=[[180,750],[820,750],[430,200]], vertices=altitude===null?base:names.map((_,i)=>base[(i-altitude+5)%3]);
+  const triangle=names.join('');
+  const segment=altitude===null?'':names[altitude]+'H';
+  const side=altitude===null?'':names.filter((_,i)=>i!==altitude).join('');
+  const description=altitude===null?'Условный чертёж без заданных размеров.':`${segment} — высота. ${segment} ⟂ ${side}. H — основание высоты. Чертёж условный, без заданного масштаба.`;
+  const visual=MathVisual.visual({type:'triangle',title:'Треугольник '+triangle,description,data:{vertices,names,altitude}});
+  if(!visual?.shapes?.length)return null;
+  return {answer:`Построен треугольник ${triangle}. ${description}`,visual,math:null,recognition:null,incomplete:false,localConstruction:true};
+}
+
 app.post("/solve", requireLicense, async (req, res) => {
   try {
     const task = String(req.body?.task || "").trim();
@@ -2270,6 +2290,11 @@ app.post("/solve", requireLicense, async (req, res) => {
         error: "Слишком длинное задание"
       });
     }
+
+    // A verified Premium account can render an exact simple construction with no AI request.
+    // Trial requests still go through their existing metering and all other tasks are unchanged.
+    const localConstruction=!image?localTriangleConstruction(task):null;
+    if(localConstruction&&!req.trial)return res.json(localConstruction);
 
     const instructions = `
 Ты — Yandex Homework AI, универсальный школьный ИИ-репетитор.
@@ -2335,7 +2360,7 @@ ${subject}
     const parsed = MathVisual.parseSolution(output);
     const incomplete = response.status === 'incomplete' || parsed.partial;
     if(incomplete) console.warn('Solve incomplete:',response.incomplete_details?.reason||'invalid_json','output_tokens:',response.usage?.output_tokens??'unknown');
-    const visual=MathVisual.visual(parsed.visual);
+    const visual=localConstruction?.visual||MathVisual.visual(parsed.visual);
     const answer=typeof parsed.answer==='string'&&parsed.answer.trim()?parsed.answer.trim():"Не удалось получить законченное решение. Сократи условие или уточни задачу. Расход попытки может быть учтён.";
 
     let trialInfo={};
@@ -2344,9 +2369,9 @@ ${subject}
       trialInfo={trialRemaining:Math.max(0,TRIAL_MAX-Number(row?.used??TRIAL_MAX))};
     }
     return res.json({
-      answer,
-      incomplete,
-      math: MathVisual.math(parsed?.math),
+      answer: localConstruction?.answer||answer,
+      incomplete: localConstruction?false:incomplete,
+      math: localConstruction?null:MathVisual.math(parsed?.math),
       recognition: MathVisual.recognition(parsed?.recognition),
       visual,
       ...trialInfo
