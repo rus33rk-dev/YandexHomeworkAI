@@ -119,7 +119,7 @@
       window.YHAIMath.renderMath($("math-solution"),data.math);
       window.YHAIMath.renderRecognition($("math-recognition"),data.recognition,text=>{if(solving)return;clearPhoto();$("task-input").value=text;$("task-input").focus();$("task-input").scrollIntoView({block:"center",behavior:"smooth"});});
       window.YHAIMath.renderVisual($("visual"),data.visual);
-      show("answer-wrap"); message("solve-message",data.recognition?.uncertain?"Проверь распознанное условие перед использованием.":"Готово",!data.recognition?.uncertain);
+      show("answer-wrap"); message("solve-message",data.incomplete?"Ответ получен не полностью. Показаны только завершённые части. Проверь результат.":data.recognition?.uncertain?"Проверь распознанное условие перед использованием.":"Готово",!data.incomplete&&!data.recognition?.uncertain);
       if(state.trial) renderTrial(data.trialRemaining);
     } catch(e) { message("solve-message",e.message); if(e.code==="LICENSE_EXPIRED"||e.code==="DEVICE_MISMATCH") { localStorage.removeItem("yhai_license_key"); state.key="";window.dispatchEvent(new Event("yhai-account-change")); hide("workspace"); show("activation"); } }
     finally { solving=false; btn.disabled=false; btn.textContent="✦ Решить задание"; if(state.trial&&state.key) await verifyLicense(); }
@@ -266,7 +266,7 @@
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(error => console.error("Service Worker:", error));
+      navigator.serviceWorker.register("/sw.js",{updateViaCache:"none"}).catch(error => console.error("Service Worker:", error));
     });
   }
 })();
