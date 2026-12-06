@@ -985,7 +985,8 @@ app.get("/license/verify", requireLicense, (req, res) => {
 app.get("/health", (req, res) => {
   res.json({
     status: "ok",
-    service: "Yandex Homework AI"
+    service: "Yandex Homework AI",
+    version: "2.7.2-token-hotfix"
   });
 });
 
@@ -2102,19 +2103,36 @@ async function settleTokenRequest(userId,id,response=null) {
       input_tokens=$4,output_tokens=$5,finished_at=now() WHERE id=$1 AND telegram_id=$2 AND state IN ('counting','running')`,[id,userId,usage?.total??null,usage?.input??null,usage?.output??null]);
   });
 }
+// Token count diagnostics — never log credentials, prompts, images or the raw upstream error.
+const TOKEN_COUNT_ERROR_CODES=new Set(['invalid_api_key','insufficient_quota','rate_limit_exceeded','model_not_found','unsupported_parameter','unsupported_value','invalid_request_error','invalid_json','context_length_exceeded','billing_hard_limit_reached','permission_denied']);
+function countFailure(status,code){
+  const http=Number.isInteger(status)&&status>=400&&status<=599?`HTTP-${status}`:null;
+  const reason=TOKEN_COUNT_ERROR_CODES.has(code)?code:null;
+  const diagnostic=[http,reason].filter(Boolean).join('/')||'NETWORK';
+  const e=new Error(diagnostic);e.countDiagnostic=diagnostic;return e;
+}
 async function countInputTokens(payload) {
-  // Direct HTTPS endpoint works independently of the installed SDK version.
   const headers={Authorization:`Bearer ${process.env.OPENAI_API_KEY}`,'Content-Type':'application/json'};
   if(process.env.OPENAI_ORG_ID) headers['OpenAI-Organization']=process.env.OPENAI_ORG_ID;
   if(process.env.OPENAI_PROJECT_ID) headers['OpenAI-Project']=process.env.OPENAI_PROJECT_ID;
-  const r=await fetch('https://api.openai.com/v1/responses/input_tokens',{
-    method:'POST',headers,
-    body:JSON.stringify(payload),signal:AbortSignal.timeout(25000)
-  });
-  if(!r.ok) throw new Error(`Input token count HTTP ${r.status}`);
-  const data=await r.json();
-  if(!Number.isSafeInteger(data.input_tokens)||data.input_tokens<0||data.input_tokens>60000) throw new Error('Invalid or excessive token count');
-  return data.input_tokens;
+  const body=JSON.stringify(payload);
+  // At most one retry of the count endpoint on a transport or upstream 5xx failure.
+  // Generation is still strictly blocked until an actual valid token count is obtained.
+  for(let attempt=0;attempt<2;attempt++){
+    let r;
+    try{r=await fetch('https://api.openai.com/v1/responses/input_tokens',{
+      method:'POST',headers,body,signal:AbortSignal.timeout(12000)
+    });}catch(e){if(attempt===0)continue;throw countFailure(null,null);}
+    if(!r.ok){
+      if(attempt===0&&[500,502,503,504].includes(r.status))continue;
+      let code;try{const data=await r.json();code=data?.error?.code||data?.error?.type;}catch{}
+      throw countFailure(r.status,code);
+    }
+    let data;try{data=await r.json();}catch{const e=new Error('BAD-RESPONSE');e.countDiagnostic='BAD-RESPONSE';throw e;}
+    if(!Number.isSafeInteger(data?.input_tokens)||data.input_tokens<0||data.input_tokens>60000){const e=new Error('BAD-COUNT');e.countDiagnostic='BAD-COUNT';throw e;}
+    return data.input_tokens;
+  }
+  throw countFailure(null,null);
 }
 async function controlledResponse(req,kind,payload) {
   const userId=req.quotaUserId;
@@ -2128,7 +2146,11 @@ async function controlledResponse(req,kind,payload) {
     id=await beginTokenRequest(userId,kind);
     let input;
     try { input=await countInputTokens(payload); }
-    catch(e) { console.error('Token count:',e.message); throw new TokenLimitError('Подсчёт токенов временно недоступен. Повтори позже.','AI_COUNT_UNAVAILABLE',503); }
+    catch(e) {
+      const diagnostic=e.countDiagnostic||'UNKNOWN';
+      console.error('Token count:',kind,model,diagnostic);
+      throw new TokenLimitError(`Подсчёт токенов временно недоступен. Код: TC-${diagnostic}.`,'AI_COUNT_UNAVAILABLE',503);
+    }
     const maxOutput=await reserveGeneration(userId,id,input,req.trial?{key:req.trialKey,device:req.trialDevice}:null,model,kind==='solve'&&!req.trial?6000:TOKEN_OUTPUT_MAX);
     response=await client.responses.create({...payload,max_output_tokens:maxOutput,service_tier:'default',store:false,prompt_cache_options:{ttl:'30m'}},{maxRetries:0,timeout:90000});
   } finally {
@@ -2304,7 +2326,7 @@ ${subject}
     const response = await controlledResponse(req,"solve",{
       model: MODEL,
       instructions,
-      text:{format:{type:"json_object"}},
+      // JSON output is requested by instructions, as in the previously working 2.6.1 solver.
       input: image ? [{role:"user",content:[{type:"input_text",text:task||"Распознай и реши задание на фото."},{type:"input_image",image_url:image,detail:"high"}]}] : task
     });
 
