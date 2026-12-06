@@ -1,16 +1,21 @@
-const CACHE_NAME = "yhai-pwa-v15-payment";
+const CACHE_NAME = "yhai-pwa-v16-math-visual";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/styles.css?v=neon22-book1",
-  "/app.js?v=chat1",
+  "/app.js?v=math27",
   "/token-profile.js?v=cost1",
   "/study.css?v=1",
   "/study.js?v=1",
   "/ai-chat.css?v=1",
-  "/ai-chat.js?v=1",
+  "/ai-chat.js?v=math27",
   "/study-export.js?v=1",
   "/vendor/pptxgen.bundle.js",
+  "/math-core.js?v=27",
+  "/math-config.js?v=27",
+  "/math-visual.js?v=27",
+  "/math-visual.css?v=27",
+  "/vendor/mathjax-tex-svg.js",
   "/manifest.webmanifest",
   "/icons/book-192.png",
   "/icons/book-512.png",
@@ -44,7 +49,7 @@ self.addEventListener("fetch", event => {
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (/^\/(?:purchase(?:\/|\.|$)|cashera(?:\/|$))/i.test(url.pathname)) return;
-  if (url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
+  if (url.pathname.startsWith("/partner/") || url.pathname === "/admin.html" || url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
   if (url.pathname.startsWith("/license/") || url.pathname.startsWith("/study/") ||
       ["/solve", "/chat", "/ai-chat", "/telegram/webhook", "/health", "/db-health"].includes(url.pathname)) return;
 
@@ -61,7 +66,7 @@ self.addEventListener("fetch", event => {
           }
           return response;
         })
-        .catch(() => caches.match("/") || caches.match("/index.html"))
+        .catch(async () => (await caches.match("/")) || caches.match("/index.html"))
     );
     return;
   }

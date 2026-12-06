@@ -1,5 +1,5 @@
 (() => {
-  const API = "https://yandex-homework-ai.onrender.com";
+  const API = ["yandex-homework-ai.onrender.com","yandexhomeworkayandex-homework-ai.onrender.com"].includes(location.hostname) ? location.origin : "https://yandex-homework-ai.onrender.com";
   const $ = id => document.getElementById(id);
   const state = {
     key: localStorage.getItem("yhai_license_key") || "",
@@ -97,36 +97,51 @@
   }
   document.querySelectorAll(".nav-item").forEach(b=>b.addEventListener("click",()=>switchScreen(b.dataset.screen)));
 
+  let pendingPhoto=null, preparingPhoto=false, solving=false, lastAnswer="", photoConsent=false;
+  function clearPhoto(){pendingPhoto=null;$("math-photo-preview").removeAttribute("src");hide("math-photo");$("camera-input").value="";$("gallery-input").value="";}
+  $("math-photo-remove").addEventListener("click",()=>{if(!solving&&!preparingPhoto)clearPhoto();});
+  $("math-keyboard").addEventListener("click",e=>{const b=e.target.closest("button[data-insert]");if(!b)return;const t=$("task-input"),start=t.selectionStart,end=t.selectionEnd;let value=b.dataset.insert;if(start!==end)value=value.replace("□",t.value.slice(start,end));if(t.value.length-(end-start)+value.length>15000)return;t.setRangeText(value,start,end,"end");t.focus();const i=value.indexOf("□");if(i>=0)t.setSelectionRange(start+i,start+i+1);});
+  window.addEventListener("yhai-account-change",()=>{clearPhoto();photoConsent=false;lastAnswer="";hide("answer-wrap");});
   async function solve() {
+    if(solving||preparingPhoto)return;
     const task=$("task-input").value.trim();
-    if(!task) { message("solve-message","Сначала введи условие задания."); return; }
+    if(!task&&!pendingPhoto) { message("solve-message","Введи условие или прикрепи фото задания."); return; }
+    if(task.includes("□")){message("solve-message","Заполни все пустые места в формуле (□).");return;}
+    if(pendingPhoto&&!photoConsent){if(!confirm("Для точного распознавания формул фото будет отправлено OpenAI и учтено в лимите ИИ. Не отправляй личные данные. Продолжить?"))return;photoConsent=true;}
+    solving=true; const account=state.key;
     const btn=$("solve-button"); btn.disabled=true; btn.textContent="✦ Решаем...";
     message("solve-message",""); hide("answer-wrap");
     try {
-      const data=await request("/solve",{method:"POST",body:JSON.stringify({task:`Режим: ${$("solve-mode").value}\n\nЗадание:\n${task}`})});
-      $("answer").textContent=data.answer||"Ответ отсутствует.";
-      if(data.visual) { $("visual").textContent=[data.visual.title,data.visual.description,data.visual.scheme].filter(Boolean).join("\n\n"); show("visual"); } else hide("visual");
-      show("answer-wrap"); message("solve-message","Готово",true);
+      const data=await request("/solve",{method:"POST",body:JSON.stringify({task:`Режим: ${$("solve-mode").value}\n\nЗадание:\n${task}`,...(pendingPhoto?{image:pendingPhoto}:{})})});
+      if(account!==state.key)return;
+      lastAnswer=data.answer||"Ответ отсутствует.";
+      window.YHAIMath.renderText($("answer"),lastAnswer);
+      window.YHAIMath.renderMath($("math-solution"),data.math);
+      window.YHAIMath.renderRecognition($("math-recognition"),data.recognition,text=>{if(solving)return;clearPhoto();$("task-input").value=text;$("task-input").focus();$("task-input").scrollIntoView({block:"center",behavior:"smooth"});});
+      window.YHAIMath.renderVisual($("visual"),data.visual);
+      show("answer-wrap"); message("solve-message",data.recognition?.uncertain?"Проверь распознанное условие перед использованием.":"Готово",!data.recognition?.uncertain);
       if(state.trial) renderTrial(data.trialRemaining);
     } catch(e) { message("solve-message",e.message); if(e.code==="LICENSE_EXPIRED"||e.code==="DEVICE_MISMATCH") { localStorage.removeItem("yhai_license_key"); state.key="";window.dispatchEvent(new Event("yhai-account-change")); hide("workspace"); show("activation"); } }
-    finally { btn.disabled=false; btn.textContent="✦ Решить задание"; if(state.trial&&state.key) await verifyLicense(); }
+    finally { solving=false; btn.disabled=false; btn.textContent="✦ Решить задание"; if(state.trial&&state.key) await verifyLicense(); }
   }
   $("solve-button").addEventListener("click",solve);
   $("manual-button").addEventListener("click",()=>{ $("task-input").focus(); $("task-input").scrollIntoView({behavior:"smooth",block:"center"}); });
-  $("copy-answer").addEventListener("click",()=>navigator.clipboard.writeText($("answer").textContent).then(()=>message("solve-message","Ответ скопирован",true)));
+  $("copy-answer").addEventListener("click",()=>navigator.clipboard.writeText(lastAnswer).then(()=>message("solve-message","Ответ скопирован",true)));
 
   async function recognizeFile(file) {
-    if(!file) return;
-    message("solve-message","Распознаём текст на изображении...");
+    if(!file||solving||preparingPhoto)return;
+    preparingPhoto=true; const account=state.key;$("solve-button").disabled=true;
+    message("solve-message","Подготавливаем фото для точного распознавания формул...");
     try {
-      if(!window.Tesseract) throw new Error("Модуль распознавания не загрузился. Проверь подключение к интернету.");
-      const result=await Tesseract.recognize(file,"rus+eng");
-      const text=result.data.text.trim();
-      if(!text) throw new Error("Не удалось распознать текст. Попробуй другое фото.");
-      $("task-input").value=text; message("solve-message","Текст распознан",true);
+      const image=await window.YHAIMath.preparePhoto(file);
+      if(account!==state.key)return;
+      pendingPhoto=image;$("math-photo-preview").src=image;show("math-photo");
+      $("task-input").value="";
+      message("solve-message","Фото готово. Нейросеть прочитает формулы при решении.",true);
       $("task-input").scrollIntoView({behavior:"smooth",block:"center"});
-      if(state.autoSolve) await solve();
-    } catch(e) { message("solve-message",e.message); }
+    } catch(e) {clearPhoto();message("solve-message",e.message||"Не удалось прочитать фото.");return;}
+    finally{preparingPhoto=false;$("solve-button").disabled=false;$("camera-input").value="";$("gallery-input").value="";}
+    if(state.autoSolve&&pendingPhoto&&account===state.key) await solve();
   }
   $("camera-card").addEventListener("click",()=>$("camera-input").click());
   $("camera-input").addEventListener("change",e=>recognizeFile(e.target.files[0]));

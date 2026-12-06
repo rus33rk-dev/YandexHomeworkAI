@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/styles.css?v=neon22-book1">
   <link rel="stylesheet" href="/study.css?v=1">
   <link rel="stylesheet" href="/ai-chat.css?v=1">
+  <link rel="stylesheet" href="/math-visual.css?v=27">
   <title>Yandex Homework AI</title>
 </head>
 <body>
@@ -91,12 +92,16 @@
               </select>
             </div>
             <textarea id="task-input" rows="5" maxlength="15000" placeholder="Напиши или вставь условие задания..."></textarea>
+            <div id="math-keyboard" class="math-keyboard" aria-label="Математические символы"><button type="button" class="secondary" data-insert="√(□)">√</button><button type="button" class="secondary" data-insert="(□)/(□)">⅟</button><button type="button" class="secondary" data-insert="^(□)">xⁿ</button><button type="button" class="secondary" data-insert="²">x²</button><button type="button" class="secondary" data-insert="±">±</button><button type="button" class="secondary" data-insert="π">π</button></div>
+            <div id="math-photo" class="math-photo hidden"><img id="math-photo-preview" alt="Фото задания"><div><b>Фото прикреплено</b><small>Фото отправляется OpenAI для распознавания формул. Обрежь личные данные. Можно добавить уточнение в поле выше.</small><button type="button" id="math-photo-remove" class="secondary">Убрать фото</button></div></div>
             <button id="solve-button" class="primary full">✦ Решить задание</button>
             <p id="solve-message" class="message"></p>
           </div>
           <div id="answer-wrap" class="answer-wrap hidden">
             <div class="section-heading"><h2>✦ Ответ нейросети</h2><button id="copy-answer" class="text-btn">Копировать</button></div>
+            <div id="math-recognition" class="panel math-panel hidden"></div>
             <article id="answer" class="panel answer"></article>
+            <div id="math-solution" class="panel math-panel hidden"></div>
             <div id="visual" class="panel visual hidden"></div>
           </div>
           <p class="disclaimer">Проверяй решения перед использованием.</p>
@@ -181,7 +186,7 @@
             <small id="token-reset-text" class="muted">Обновление лимитов по UTC</small>
             <button type="button" class="secondary" id="token-refresh">Обновить лимиты</button>
           </div>
-          <p class="version">Версия интерфейса Neon 2.6 · Payment Update</p>
+          <p class="version">Версия интерфейса Neon 2.7 · Math &amp; Visual</p>
         </section>
 
         <nav class="bottom-nav">
@@ -210,7 +215,7 @@
   <dialog id="settings-dialog" class="dialog">
     <div class="dialog-head"><h2>Настройки</h2><button class="icon-btn close-dialog">×</button></div>
     <div class="setting-row"><span><b>Тёмная тема</b><small>Оформление приложения</small></span><input id="dark-setting" type="checkbox" checked></div>
-    <div class="setting-row"><span><b>Автоматическое решение после фото</b><small>Отправлять распознанный текст сразу</small></span><input id="auto-solve-setting" type="checkbox" checked></div>
+    <div class="setting-row"><span><b>Автоматическое решение после фото</b><small>Отправлять фото нейросети сразу после выбора</small></span><input id="auto-solve-setting" type="checkbox" checked></div>
     <div class="setting-row"><span><b>Озвучивать ответы</b><small>Голосовое чтение ответа помощника</small></span><input id="auto-speak-setting" type="checkbox" checked></div>
   </dialog>
 
@@ -234,12 +239,15 @@
     <button id="save-note" class="primary full">Сохранить</button>
   </dialog>
 
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script src="/app.js?v=chat1"></script>
+  <script src="/math-config.js?v=27"></script>
+  <script defer src="/vendor/mathjax-tex-svg.js"></script>
+  <script src="/math-core.js?v=27"></script>
+  <script src="/math-visual.js?v=27"></script>
+  <script src="/app.js?v=math27"></script>
   <script src="/token-profile.js?v=cost1"></script>
   <script src="/vendor/pptxgen.bundle.js"></script>
   <script src="/study-export.js?v=1"></script>
   <script src="/study.js?v=1"></script>
-  <script src="/ai-chat.js?v=1"></script>
+  <script src="/ai-chat.js?v=math27"></script>
 </body>
 </html>
